@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/MapPackConverter.App/MapPackConverter.App.csproj" />
+    <Project Path="src/MapPackCore/MapPackCore.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/MapPackCore.Tests/MapPackCore.Tests.csproj" />
+  </Folder>
+</Solution>

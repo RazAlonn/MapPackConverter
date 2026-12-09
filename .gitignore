@@ -1,0 +1,34 @@
+# .NET build artifacts
+bin/
+obj/
+publish/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+.vs/
+TestResults/
+*.trx
+*.coverage
+*.coveragexml
+
+# IDE / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
+
+# Never commit ECU binaries or proprietary map packs
+*.bin
+*.BIN
+*.ori
+*.kp
+*.KP
+*.ols
+*.OLS
+*.a2l
+*.A2L
+*.xdf
+*.XDF
+samples/
+local_test_files/

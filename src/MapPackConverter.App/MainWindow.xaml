@@ -1,0 +1,518 @@
+<Window x:Class="MapPackConverter.App.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="MapPackConverter"
+        Width="680"
+        MinWidth="600"
+        SizeToContent="Height"
+        WindowStartupLocation="CenterScreen"
+        AllowDrop="True"
+        PreviewDragOver="Window_PreviewDragOver"
+        PreviewDragLeave="Window_PreviewDragLeave"
+        Drop="Window_Drop"
+        Closing="Window_Closing">
+    <Window.Resources>
+        <Style x:Key="WrappingCellTextStyle" TargetType="TextBlock">
+            <Setter Property="TextWrapping" Value="Wrap" />
+            <Setter Property="Padding" Value="0,3" />
+        </Style>
+    </Window.Resources>
+
+    <Grid x:Name="RootGrid" Margin="18,14,18,18" Grid.IsSharedSizeScope="True">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- Input card -->
+        <Grid Grid.Row="0" Margin="0,0,0,12">
+            <!-- Empty Drop Zone -->
+            <Grid x:Name="DropZonePanel">
+                <Border Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                        CornerRadius="8" />
+                <Rectangle x:Name="DropZoneOutline"
+                           RadiusX="8" RadiusY="8"
+                           Stroke="{DynamicResource ControlStrongStrokeColorDefaultBrush}"
+                           Opacity="0.45"
+                           StrokeThickness="1.5"
+                           StrokeDashArray="4 3"
+                           IsHitTestVisible="False" />
+                <StackPanel Margin="20,24"
+                            HorizontalAlignment="Center"
+                            VerticalAlignment="Center">
+                    <TextBlock Text="Drop an A2L, WinOLS KP, or TunerPro XDF file here"
+                               FontSize="14.5"
+                               FontWeight="SemiBold"
+                               HorizontalAlignment="Center"
+                               TextAlignment="Center" />
+                    <TextBlock Text="You can also drop a matching ECU .bin file together with a map pack"
+                               FontSize="12"
+                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                               Margin="0,5,0,14"
+                               HorizontalAlignment="Center"
+                               TextAlignment="Center" />
+                    <Button x:Name="BrowseDropButton"
+                            Content="Browse file..."
+                            Padding="18,6"
+                            HorizontalAlignment="Center"
+                            Click="BrowseInputButton_Click" />
+                </StackPanel>
+            </Grid>
+
+            <!-- Loaded File Card -->
+            <Border x:Name="LoadedFileCard"
+                    Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    Padding="14,12"
+                    Visibility="Collapsed">
+                <StackPanel>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <Border Grid.Column="0"
+                                Width="36" Height="36"
+                                CornerRadius="6"
+                                Margin="0,0,12,0"
+                                Background="{DynamicResource ControlFillColorSecondaryBrush}"
+                                BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}"
+                                BorderThickness="1"
+                                VerticalAlignment="Center">
+                            <TextBlock x:Name="FileTypeShortText"
+                                       FontSize="11"
+                                       FontWeight="Bold"
+                                       Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"
+                                       HorizontalAlignment="Center"
+                                       VerticalAlignment="Center" />
+                        </Border>
+
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,12,0">
+                            <Grid HorizontalAlignment="Left">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="InputFileNameText"
+                                           Grid.Column="0"
+                                           FontSize="13.5"
+                                           FontWeight="SemiBold"
+                                           VerticalAlignment="Center"
+                                           TextTrimming="CharacterEllipsis" />
+                                <Border x:Name="FormatBadge"
+                                        Grid.Column="1"
+                                        Margin="8,0,0,0"
+                                        Padding="7,1"
+                                        CornerRadius="4"
+                                        Background="{DynamicResource ControlFillColorSecondaryBrush}"
+                                        BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}"
+                                        BorderThickness="1"
+                                        VerticalAlignment="Center">
+                                    <TextBlock x:Name="FormatBadgeText"
+                                               FontSize="11"
+                                               FontWeight="SemiBold"
+                                               Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" />
+                                </Border>
+                            </Grid>
+                            <TextBlock x:Name="InputFilePathText"
+                                       FontSize="11.5"
+                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                       Margin="0,2,0,0"
+                                       TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+
+                        <Button x:Name="BrowseInputButton"
+                                Grid.Column="2"
+                                Content="Change..."
+                                Padding="12,5"
+                                Margin="0,0,6,0"
+                                VerticalAlignment="Center"
+                                Click="BrowseInputButton_Click" />
+                        <Button x:Name="ClearInputButton"
+                                Grid.Column="3"
+                                Content="&#x2715;"
+                                Width="32"
+                                Padding="0,5"
+                                VerticalAlignment="Center"
+                                ToolTip="Clear selected file"
+                                AutomationProperties.Name="Clear selected file"
+                                Click="ClearInputButton_Click" />
+                    </Grid>
+
+                    <!-- Optional ECU BIN Row (visible for A2L, when BIN is attached, or when BIN is needed) -->
+                    <StackPanel x:Name="BinSection" Visibility="Collapsed">
+                        <Border Height="1"
+                                Margin="0,10,0,10"
+                                Background="{DynamicResource DividerStrokeColorDefaultBrush}" />
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" MinWidth="74" SharedSizeGroup="FieldLabel" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+
+                            <TextBlock Grid.Column="0"
+                                       Text="ECU BIN"
+                                       Margin="0,0,12,0"
+                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                       VerticalAlignment="Center" />
+                            <TextBox x:Name="BinPathBox"
+                                     Grid.Column="1"
+                                     Margin="0,0,8,0"
+                                     VerticalContentAlignment="Center"
+                                     TextChanged="BinPathBox_TextChanged" />
+                            <Border x:Name="BinSizeBadge"
+                                    Grid.Column="2"
+                                    Margin="0,0,8,0"
+                                    Padding="7,2"
+                                    CornerRadius="4"
+                                    Background="{DynamicResource ControlFillColorSecondaryBrush}"
+                                    BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}"
+                                    BorderThickness="1"
+                                    VerticalAlignment="Center"
+                                    Visibility="Collapsed">
+                                <TextBlock x:Name="BinSizeBadgeText"
+                                           FontSize="11"
+                                           Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                            </Border>
+                            <Button x:Name="BrowseBinButton"
+                                    Grid.Column="3"
+                                    Content="Browse..."
+                                    Padding="12,5"
+                                    Click="BrowseBinButton_Click" />
+                        </Grid>
+                        <TextBlock x:Name="BinPromptText"
+                                   FontSize="11.5"
+                                   Foreground="{DynamicResource SystemFillColorCautionBrush}"
+                                   Margin="0,6,0,0"
+                                   TextWrapping="Wrap"
+                                   Visibility="Collapsed" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+        </Grid>
+
+        <!-- Output card -->
+        <Border Grid.Row="1"
+                Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1"
+                CornerRadius="8"
+                Padding="14,12"
+                Margin="0,0,0,10">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" MinWidth="74" SharedSizeGroup="FieldLabel" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <!-- Target Format Selector (shown at startup and for A2L; hidden for KP/XDF where target is automatic) -->
+                <TextBlock x:Name="TargetFormatLabel"
+                           Grid.Row="0" Grid.Column="0"
+                           Text="Convert to"
+                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                           VerticalAlignment="Center"
+                           Margin="0,0,12,10" />
+                <StackPanel x:Name="TargetFormatPanel"
+                            Grid.Row="0" Grid.Column="1" Grid.ColumnSpan="2"
+                            Orientation="Horizontal"
+                            VerticalAlignment="Center"
+                            Margin="0,0,0,10">
+                    <RadioButton x:Name="TargetXdfRadio"
+                                 Content="TunerPro (.xdf)"
+                                 GroupName="TargetFormat"
+                                 Margin="0,0,18,0"
+                                 IsChecked="True"
+                                 Checked="TargetFormatRadio_Checked" />
+                    <RadioButton x:Name="TargetKpRadio"
+                                 Content="WinOLS (.kp)"
+                                 GroupName="TargetFormat"
+                                 Checked="TargetFormatRadio_Checked" />
+                </StackPanel>
+
+                <!-- Output Path -->
+                <TextBlock Grid.Row="1" Grid.Column="0"
+                           Text="Output"
+                           Margin="0,0,12,0"
+                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                           VerticalAlignment="Center" />
+                <Grid Grid.Row="1" Grid.Column="1" Margin="0,0,8,0">
+                    <TextBox x:Name="OutputPathBox"
+                             VerticalContentAlignment="Center"
+                             TextChanged="OutputPathBox_TextChanged"
+                             GotKeyboardFocus="OutputPathBox_FocusChanged"
+                             LostKeyboardFocus="OutputPathBox_FocusChanged" />
+                    <TextBlock x:Name="OutputPlaceholderText"
+                               Text="Auto-filled next to input file"
+                               Foreground="{DynamicResource TextFillColorTertiaryBrush}"
+                               Margin="10,0,0,0"
+                               VerticalAlignment="Center"
+                               IsHitTestVisible="False" />
+                </Grid>
+                <Button x:Name="BrowseOutputButton"
+                        Grid.Row="1" Grid.Column="2"
+                        Content="Save As..."
+                        Padding="12,5"
+                        Click="BrowseOutputButton_Click" />
+            </Grid>
+        </Border>
+
+        <!-- Advanced options -->
+        <Expander x:Name="AdvancedExpander"
+                  Grid.Row="2"
+                  Header="Advanced options"
+                  IsExpanded="False"
+                  Expanded="AdvancedExpander_Expanded"
+                  Margin="0,0,0,12">
+            <StackPanel Margin="4,8,4,4">
+                <!-- KP Naming (visible only when target is KP) -->
+                <StackPanel x:Name="KpNamingPanel"
+                            Orientation="Horizontal"
+                            VerticalAlignment="Center"
+                            Margin="0,0,0,10"
+                            Visibility="Collapsed">
+                    <TextBlock Text="KP naming:"
+                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                               VerticalAlignment="Center"
+                               Margin="0,0,10,0" />
+                    <ComboBox x:Name="KpNamingCombo"
+                              MinWidth="275"
+                              SelectionChanged="KpNamingCombo_SelectionChanged">
+                        <ComboBoxItem Content="Keep names as-is" Tag="AsIs" />
+                        <ComboBoxItem Content="Description as Name + Symbol as ID" Tag="DescriptionAsName" />
+                        <ComboBoxItem Content="Swap Name / ID" Tag="SwapIfIdPresent" />
+                    </ComboBox>
+                </StackPanel>
+
+                <!-- A2L BIN match options (visible only when input is A2L) -->
+                <WrapPanel x:Name="A2lOptionsPanel"
+                           Orientation="Horizontal"
+                           VerticalAlignment="Center"
+                           Margin="0,0,0,10"
+                           Visibility="Collapsed">
+                    <CheckBox x:Name="StrictEpkCheck"
+                              Content="Strict EPK &amp; flash-span check"
+                              IsChecked="True"
+                              VerticalAlignment="Center"
+                              Margin="0,0,16,0"
+                              Checked="StrictEpkCheck_Changed"
+                              Unchecked="StrictEpkCheck_Changed" />
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="ROM base (hex):"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                   VerticalAlignment="Center"
+                                   Margin="0,0,8,0" />
+                        <TextBox x:Name="RomBaseOverrideBox"
+                                 Width="115"
+                                 VerticalContentAlignment="Center"
+                                 IsEnabled="False"
+                                 ToolTip="Optional hex base address override (e.g. 0x80000000) when strict mode is off" />
+                    </StackPanel>
+                </WrapPanel>
+
+                <!-- JSON conversion report -->
+                <CheckBox x:Name="WriteReportCheck"
+                          Content="Write JSON conversion report alongside output" />
+            </StackPanel>
+        </Expander>
+
+        <!-- Convert row -->
+        <Grid Grid.Row="3" Margin="0,0,0,2">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+            <TextBlock x:Name="StatusText"
+                       Grid.Column="0"
+                       Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                       VerticalAlignment="Center"
+                       TextTrimming="CharacterEllipsis"
+                       Margin="2,0,12,0"
+                       Text="Ready" />
+
+            <ProgressBar x:Name="ProgressBar"
+                         Grid.Column="1"
+                         Width="120" Height="4"
+                         Margin="0,0,12,0"
+                         VerticalAlignment="Center"
+                         IsIndeterminate="True"
+                         Visibility="Collapsed" />
+
+            <Button x:Name="ConvertButton"
+                    Grid.Column="2"
+                    Content="Convert"
+                    MinWidth="116"
+                    Padding="20,7"
+                    FontWeight="SemiBold"
+                    IsDefault="True"
+                    IsEnabled="False"
+                    Style="{DynamicResource AccentButtonStyle}"
+                    Click="ConvertButton_Click" />
+        </Grid>
+
+        <!-- Error banner -->
+        <Border x:Name="ErrorBanner"
+                Grid.Row="4"
+                Margin="0,12,0,0"
+                Padding="12,10"
+                CornerRadius="6"
+                BorderThickness="1"
+                BorderBrush="{DynamicResource SystemFillColorCriticalBrush}"
+                Background="{DynamicResource SystemFillColorCriticalBackgroundBrush}"
+                Visibility="Collapsed">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="ErrorBannerText"
+                           Grid.Column="0"
+                           VerticalAlignment="Center"
+                           TextWrapping="Wrap"
+                           FontWeight="SemiBold" />
+                <Button x:Name="ErrorDetailsButton"
+                        Grid.Column="1"
+                        Content="Details"
+                        Padding="10,4"
+                        Margin="10,0,0,0"
+                        VerticalAlignment="Center"
+                        Visibility="Collapsed"
+                        Click="ToggleDetailsButton_Click" />
+            </Grid>
+        </Border>
+
+        <!-- Result banner -->
+        <Border x:Name="ResultBanner"
+                Grid.Row="5"
+                Margin="0,12,0,0"
+                Padding="14,10"
+                CornerRadius="8"
+                BorderThickness="1"
+                BorderBrush="{DynamicResource SystemFillColorSuccessBrush}"
+                Background="{DynamicResource SystemFillColorSuccessBackgroundBrush}"
+                Visibility="Collapsed">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                    <TextBlock x:Name="ResultTitleText"
+                               FontWeight="SemiBold"
+                               FontSize="13"
+                               TextTrimming="CharacterEllipsis" />
+                    <TextBlock x:Name="ResultMetaText"
+                               FontSize="12"
+                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                               Margin="0,2,0,0"
+                               TextWrapping="Wrap" />
+                </StackPanel>
+
+                <Button x:Name="ToggleDetailsButton"
+                        Grid.Column="1"
+                        Content="Details"
+                        Padding="12,5"
+                        Margin="0,0,6,0"
+                        VerticalAlignment="Center"
+                        Visibility="Collapsed"
+                        Click="ToggleDetailsButton_Click" />
+
+                <Button x:Name="OpenOutputFolderButton"
+                        Grid.Column="2"
+                        Content="Open folder"
+                        Padding="12,5"
+                        VerticalAlignment="Center"
+                        Click="OpenOutputFolderButton_Click" />
+            </Grid>
+        </Border>
+
+        <!-- Skipped maps & notes -->
+        <Border x:Name="DetailsCard"
+                Grid.Row="6"
+                Margin="0,10,0,0"
+                Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1"
+                CornerRadius="8"
+                Padding="8"
+                Visibility="Collapsed">
+            <TabControl x:Name="DetailsTabs">
+                <TabItem x:Name="SkippedTab" Header="Skipped Maps (0)">
+                    <Grid Margin="4,8,4,4">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+
+                        <Grid Grid.Row="0" Margin="0,0,0,8">
+                            <TextBox x:Name="FilterBox"
+                                     VerticalContentAlignment="Center"
+                                     TextChanged="FilterBox_TextChanged"
+                                     GotKeyboardFocus="FilterBox_FocusChanged"
+                                     LostKeyboardFocus="FilterBox_FocusChanged"
+                                     PreviewKeyDown="FilterBox_PreviewKeyDown" />
+                            <TextBlock x:Name="FilterPlaceholderText"
+                                       Text="Filter skipped maps..."
+                                       Foreground="{DynamicResource TextFillColorTertiaryBrush}"
+                                       Margin="10,0,0,0"
+                                       VerticalAlignment="Center"
+                                       IsHitTestVisible="False" />
+                        </Grid>
+
+                        <DataGrid x:Name="SkippedGrid"
+                                  Grid.Row="1"
+                                  AutoGenerateColumns="False"
+                                  IsReadOnly="True"
+                                  CanUserAddRows="False"
+                                  CanUserDeleteRows="False"
+                                  SelectionUnit="FullRow"
+                                  HeadersVisibility="Column"
+                                  GridLinesVisibility="Horizontal"
+                                  RowHeaderWidth="0">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="#" Binding="{Binding Number}" Width="50" />
+                                <DataGridTextColumn Header="Map Name"
+                                                    Binding="{Binding Name}"
+                                                    Width="200"
+                                                    ElementStyle="{StaticResource WrappingCellTextStyle}" />
+                                <DataGridTextColumn Header="Reason"
+                                                    Binding="{Binding Reason}"
+                                                    Width="*"
+                                                    ElementStyle="{StaticResource WrappingCellTextStyle}" />
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </Grid>
+                </TabItem>
+
+                <TabItem x:Name="NotesTab" Header="Notes (0)">
+                    <TextBox x:Name="NotesBox"
+                             Margin="4,8,4,4"
+                             IsReadOnly="True"
+                             AcceptsReturn="True"
+                             TextWrapping="Wrap"
+                             VerticalScrollBarVisibility="Auto" />
+                </TabItem>
+            </TabControl>
+        </Border>
+    </Grid>
+</Window>
