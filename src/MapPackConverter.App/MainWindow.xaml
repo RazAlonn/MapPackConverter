@@ -308,7 +308,7 @@
                            Visibility="Collapsed">
                     <CheckBox x:Name="StrictEpkCheck"
                               Content="Strict EPK &amp; flash-span check"
-                              IsChecked="True"
+                              IsChecked="False"
                               VerticalAlignment="Center"
                               Margin="0,0,16,0"
                               Checked="StrictEpkCheck_Changed"
@@ -321,7 +321,7 @@
                         <TextBox x:Name="RomBaseOverrideBox"
                                  Width="115"
                                  VerticalContentAlignment="Center"
-                                 IsEnabled="False"
+                                 IsEnabled="True"
                                  ToolTip="Optional hex base address override (e.g. 0x80000000) when strict mode is off" />
                     </StackPanel>
                 </WrapPanel>

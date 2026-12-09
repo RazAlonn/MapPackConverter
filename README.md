@@ -13,9 +13,9 @@ Download the standalone `MapPackConverter.exe` from [Releases](https://github.co
 ## Supported conversions
 
 - **A2L -> XDF**
-- **A2L -> KP** (WinOLS format 292)
-- **KP -> XDF** (reads WinOLS KP formats 1..834)
-- **XDF -> KP** (WinOLS format 292)
+- **A2L -> KP**
+- **KP -> XDF**
+- **XDF -> KP**
 
 ## Notes
 
