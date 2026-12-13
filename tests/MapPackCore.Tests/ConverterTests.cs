@@ -1,5 +1,7 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -316,6 +318,285 @@ public class ConverterTests
         Assert.True(inputWithTmpSuffix.IsSuccess, inputWithTmpSuffix.Error);
         Assert.Equal(a2lBytes, File.ReadAllBytes(weirdInput));
         Assert.True(File.Exists(targetOut));
+    }
+
+    [Fact]
+    public void RefusesWindowsDevicePrefixCollisions()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        var (a2lBytes, binBytes) = BuildSampleA2lAndBin();
+        using var temp = new TempDir();
+
+        string a2lPath = temp.Write("ecu.a2l", a2lBytes);
+        string binPath = temp.Write("ecu.bin", binBytes);
+        string outPath = temp.PathOf("out.xdf");
+
+        string fullA2l = Path.GetFullPath(a2lPath);
+        string fullBin = Path.GetFullPath(binPath);
+        string fullOut = Path.GetFullPath(outPath);
+
+        string[] a2lAliases =
+        [
+            @"\\.\" + fullA2l,
+            "//./" + fullA2l.Replace('\\', '/'),
+        ];
+        foreach (string alias in a2lAliases)
+        {
+            FileConversionResult res = Converter.ConvertFile(new FileConversionRequest
+            {
+                InputPath = a2lPath,
+                BinPath = binPath,
+                OutputPath = alias,
+                OutputFormat = OutputFormat.Xdf,
+            });
+            Assert.False(res.IsSuccess);
+            Assert.Contains("input", res.Error!, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(a2lBytes, File.ReadAllBytes(a2lPath));
+        }
+
+        string[] binAliases =
+        [
+            @"\\.\" + fullBin,
+            "//./" + fullBin.Replace('\\', '/'),
+        ];
+        foreach (string alias in binAliases)
+        {
+            FileConversionResult res = Converter.ConvertFile(new FileConversionRequest
+            {
+                InputPath = a2lPath,
+                BinPath = binPath,
+                OutputPath = alias,
+                OutputFormat = OutputFormat.Xdf,
+            });
+            Assert.False(res.IsSuccess);
+            Assert.Contains("input", res.Error!, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(binBytes, File.ReadAllBytes(binPath));
+        }
+
+        string[] outAliases =
+        [
+            @"\\.\" + fullOut,
+            "//./" + fullOut.Replace('\\', '/'),
+        ];
+        foreach (string alias in outAliases)
+        {
+            FileConversionResult res = Converter.ConvertFile(new FileConversionRequest
+            {
+                InputPath = a2lPath,
+                BinPath = binPath,
+                OutputPath = outPath,
+                ReportPath = alias,
+                OutputFormat = OutputFormat.Xdf,
+            });
+            Assert.False(res.IsSuccess);
+            Assert.Contains("two outputs", res.Error!, StringComparison.OrdinalIgnoreCase);
+            Assert.False(File.Exists(outPath));
+        }
+    }
+
+    [Fact]
+    public void RefusesWindowsVolumeGuidCollisions()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        var (a2lBytes, binBytes) = BuildSampleA2lAndBin();
+        using var temp = new TempDir();
+
+        string a2lPath = temp.Write("ecu.a2l", a2lBytes);
+        string binPath = temp.Write("ecu.bin", binBytes);
+        string fullA2l = Path.GetFullPath(a2lPath);
+
+        if (!TryGetVolumeGuidRoot(fullA2l, out string? volumeRoot, out string? driveRoot))
+            return;
+
+        string volumeA2l = volumeRoot + fullA2l[driveRoot.Length..];
+        FileConversionResult inputCollision = Converter.ConvertFile(new FileConversionRequest
+        {
+            InputPath = a2lPath,
+            BinPath = binPath,
+            OutputPath = volumeA2l,
+            OutputFormat = OutputFormat.Xdf,
+        });
+        Assert.False(inputCollision.IsSuccess);
+        Assert.Contains("input", inputCollision.Error!, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(a2lBytes, File.ReadAllBytes(a2lPath));
+
+        string outPath = temp.PathOf("vol_out.xdf");
+        string fullOut = Path.GetFullPath(outPath);
+        string volumeOut = volumeRoot + fullOut[driveRoot.Length..];
+        FileConversionResult reportCollision = Converter.ConvertFile(new FileConversionRequest
+        {
+            InputPath = a2lPath,
+            BinPath = binPath,
+            OutputPath = outPath,
+            ReportPath = volumeOut,
+            OutputFormat = OutputFormat.Xdf,
+        });
+        Assert.False(reportCollision.IsSuccess);
+        Assert.Contains("two outputs", reportCollision.Error!, StringComparison.OrdinalIgnoreCase);
+        Assert.False(File.Exists(outPath));
+    }
+
+    [Fact]
+    public void WritesValid219CharOutputFilenameAtomically()
+    {
+        var (a2lBytes, binBytes) = BuildSampleA2lAndBin();
+        using var temp = new TempDir();
+
+        string a2lPath = temp.Write("ecu.a2l", a2lBytes);
+        string binPath = temp.Write("ecu.bin", binBytes);
+        string longName = new string('a', 215) + ".xdf";
+        Assert.Equal(219, longName.Length);
+
+        string longOutPath = temp.PathOf(longName);
+        FileConversionResult res = Converter.ConvertFile(new FileConversionRequest
+        {
+            InputPath = a2lPath,
+            BinPath = binPath,
+            OutputPath = longOutPath,
+            OutputFormat = OutputFormat.Xdf,
+        });
+
+        Assert.True(res.IsSuccess, res.Error);
+        Assert.True(File.Exists(longOutPath));
+        ReadResult readBack = XdfCodec.Read(File.ReadAllBytes(longOutPath), binBytes.Length);
+        Assert.True(readBack.IsSuccess, readBack.Error);
+        Assert.Empty(Directory.GetFiles(temp.Dir, "*.tmp"));
+    }
+
+    [Fact]
+    public void RejectsTrailingDirectorySeparatorWithoutCreatingDirectory()
+    {
+        var (a2lBytes, binBytes) = BuildSampleA2lAndBin();
+        using var temp = new TempDir();
+
+        string a2lPath = temp.Write("ecu.a2l", a2lBytes);
+        string binPath = temp.Write("ecu.bin", binBytes);
+        string missingDir = temp.PathOf("trailing_sep_dir");
+
+        FileConversionResult res = Converter.ConvertFile(new FileConversionRequest
+        {
+            InputPath = a2lPath,
+            BinPath = binPath,
+            OutputPath = missingDir + Path.DirectorySeparatorChar,
+            OutputFormat = OutputFormat.Xdf,
+        });
+
+        Assert.False(res.IsSuccess);
+        Assert.Contains("directory", res.Error!, StringComparison.OrdinalIgnoreCase);
+        Assert.False(Directory.Exists(missingDir));
+        Assert.False(File.Exists(missingDir));
+
+        if (OperatingSystem.IsWindows())
+        {
+            string missingSlashDir = temp.PathOf("trailing_alt_sep_dir");
+            FileConversionResult altRes = Converter.ConvertFile(new FileConversionRequest
+            {
+                InputPath = a2lPath,
+                BinPath = binPath,
+                OutputPath = missingSlashDir + '/',
+                OutputFormat = OutputFormat.Xdf,
+            });
+
+            Assert.False(altRes.IsSuccess);
+            Assert.Contains("directory", altRes.Error!, StringComparison.OrdinalIgnoreCase);
+            Assert.False(Directory.Exists(missingSlashDir));
+            Assert.False(File.Exists(missingSlashDir));
+        }
+    }
+
+    [Fact]
+    public void FailingReportPathPreservesPreExistingOutputAndReturnsReportError()
+    {
+        var (a2lBytes, binBytes) = BuildSampleA2lAndBin();
+        using var temp = new TempDir();
+
+        string a2lPath = temp.Write("ecu.a2l", a2lBytes);
+        string binPath = temp.Write("ecu.bin", binBytes);
+        byte[] sentinel = "KEEP-EXISTING-OUTPUT"u8.ToArray();
+        string existingOutPath = temp.Write("existing.xdf", sentinel);
+
+        // 1) ReportPath points to an existing directory.
+        string existingReportDir = temp.PathOf("existing_report_dir");
+        Directory.CreateDirectory(existingReportDir);
+
+        FileConversionResult dirReport = Converter.ConvertFile(new FileConversionRequest
+        {
+            InputPath = a2lPath,
+            BinPath = binPath,
+            OutputPath = existingOutPath,
+            ReportPath = existingReportDir,
+            OutputFormat = OutputFormat.Xdf,
+        });
+        Assert.False(dirReport.IsSuccess);
+        Assert.Contains("report", dirReport.Error!, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("output file", dirReport.Error!, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(sentinel, File.ReadAllBytes(existingOutPath));
+        Assert.Empty(Directory.GetFiles(temp.Dir, "*.tmp"));
+
+        // 2) ReportPath nested under OutputPath.
+        FileConversionResult nestedReport = Converter.ConvertFile(new FileConversionRequest
+        {
+            InputPath = a2lPath,
+            BinPath = binPath,
+            OutputPath = existingOutPath,
+            ReportPath = Path.Combine(existingOutPath, "report.json"),
+            OutputFormat = OutputFormat.Xdf,
+        });
+        Assert.False(nestedReport.IsSuccess);
+        Assert.Contains("report", nestedReport.Error!, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("output file", nestedReport.Error!, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(sentinel, File.ReadAllBytes(existingOutPath));
+        Assert.Empty(Directory.GetFiles(temp.Dir, "*.tmp"));
+
+        // 3) ReportPath fails during temp staging (parent is another existing file): staged output is rolled back.
+        string blockerFile = temp.Write("blocker.file", [0x01]);
+        FileConversionResult stagedFailure = Converter.ConvertFile(new FileConversionRequest
+        {
+            InputPath = a2lPath,
+            BinPath = binPath,
+            OutputPath = existingOutPath,
+            ReportPath = Path.Combine(blockerFile, "report.json"),
+            OutputFormat = OutputFormat.Xdf,
+        });
+        Assert.False(stagedFailure.IsSuccess);
+        Assert.Contains("Could not write report file", stagedFailure.Error!, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(sentinel, File.ReadAllBytes(existingOutPath));
+        Assert.Empty(Directory.GetFiles(temp.Dir, "*.tmp"));
+    }
+
+    [Fact]
+    public void JsonReportRecordsNormalizedFilenameForTrailingDotOutputPath()
+    {
+        var (a2lBytes, binBytes) = BuildSampleA2lAndBin();
+        using var temp = new TempDir();
+
+        string a2lPath = temp.Write("ecu.a2l", a2lBytes);
+        string binPath = temp.Write("ecu.bin", binBytes);
+        string dottedOutPath = temp.PathOf("out.kp.");
+        string reportPath = temp.PathOf("out.kp.report.json");
+
+        FileConversionResult res = Converter.ConvertFile(new FileConversionRequest
+        {
+            InputPath = a2lPath,
+            BinPath = binPath,
+            OutputPath = dottedOutPath,
+            ReportPath = reportPath,
+            OutputFormat = OutputFormat.Kp292,
+        });
+
+        Assert.True(res.IsSuccess, res.Error);
+        Assert.NotNull(res.OutputPath);
+
+        using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(reportPath, Encoding.UTF8));
+        string? recordedOutputFile = doc.RootElement.GetProperty("outputFile").GetString();
+        Assert.Equal(Path.GetFileName(res.OutputPath!), recordedOutputFile);
+
+        if (OperatingSystem.IsWindows())
+            Assert.Equal("out.kp", recordedOutputFile);
     }
 
     [Fact]
@@ -878,6 +1159,46 @@ public class ConverterTests
         if (proc.ExitCode != 0)
             throw new InvalidOperationException($"mklink /J failed: {proc.StandardError.ReadToEnd()}");
     }
+
+    private static bool TryGetVolumeGuidRoot(
+        string fullPath,
+        [NotNullWhen(true)] out string? volumeRoot,
+        [NotNullWhen(true)] out string? driveRoot)
+    {
+        volumeRoot = null;
+        driveRoot = Path.GetPathRoot(fullPath);
+        if (string.IsNullOrEmpty(driveRoot) || !driveRoot.EndsWith('\\'))
+            return false;
+
+        try
+        {
+            char[] buf = new char[128];
+            if (!GetVolumeNameForVolumeMountPointW(driveRoot, buf, (uint)buf.Length))
+                return false;
+
+            int nul = Array.IndexOf(buf, '\0');
+            string candidate = nul >= 0 ? new string(buf, 0, nul) : new string(buf);
+            if (!candidate.StartsWith(@"\\?\Volume{", StringComparison.OrdinalIgnoreCase) ||
+                !candidate.EndsWith('\\'))
+            {
+                return false;
+            }
+
+            volumeRoot = candidate;
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    [DllImport("kernel32.dll", EntryPoint = "GetVolumeNameForVolumeMountPointW", SetLastError = true, CharSet = CharSet.Unicode, ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetVolumeNameForVolumeMountPointW(
+        string lpszVolumeMountPoint,
+        [Out] char[] lpszVolumeName,
+        uint cchBufferLength);
 
     private static string Sha256Hex(byte[] bytes)
     {

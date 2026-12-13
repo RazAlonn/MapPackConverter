@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Text;
 using MapPackCore;
+using MapPackCore.Kp;
 
 namespace MapPackCore.Tests;
 
@@ -1012,6 +1013,172 @@ public class KpWriteTests
             LabelAxis lx = Assert.IsType<LabelAxis>(map.X);
             Assert.Equal(["10", "20", "30"], lx.Labels);
         }
+    }
+
+    [Fact]
+    public void BuildDisplayRangesPreservesValidBoundWhenOppositeBoundOverflows()
+    {
+        // Large finite Max with fractional factor overflows raw Hi to +Infinity; valid Min must still be preserved.
+        var u16Ranges = Kp292Writer.BuildDisplayRanges(
+            CellType.U16Lo, signed: false, min: 10.0, max: 1e308, new LinearScale(0.01, 0.0));
+        Assert.Equal((1000L, 65_535L), u16Ranges[1]);
+
+        // Negative scale factor flips raw order before clamping.
+        var negFactorRanges = Kp292Writer.BuildDisplayRanges(
+            CellType.U16Lo, signed: false, min: -10.0, max: 1e308, new LinearScale(-0.01, 0.0));
+        Assert.Equal((0L, 1000L), negFactorRanges[1]);
+
+        // F32Lo unsigned still allows negative raw values down to -2^31 and clamps high values to 2^32 - 1.
+        var f32Ranges = Kp292Writer.BuildDisplayRanges(
+            CellType.F32Lo, signed: false, min: -100.0, max: 1e10, LinearScale.Identity);
+        Assert.Equal((-100L, 4_294_967_295L), f32Ranges[2]);
+    }
+
+    [Fact]
+    public void RejectsOverLengthTitleUpfrontWithClearError()
+    {
+        var pack = new MapPack { SourceFormat = MapFormat.Xdf, BinSize = 0x1000, Maps = [] };
+
+        // 65,533 CP-1252 bytes + ".kp" (3 bytes) = 65,536 bytes (exact format-292 header limit).
+        KpWriteResult atLimit = KpCodec.Write292(pack, new KpWriteOptions(new string('A', 65_533), 0x1000));
+        Assert.True(atLimit.IsSuccess, atLimit.Error);
+
+        // 65,534 CP-1252 bytes + ".kp" = 65,537 bytes -> rejected upfront.
+        KpWriteResult overLimit = KpCodec.Write292(pack, new KpWriteOptions(new string('A', 65_534), 0x1000));
+        Assert.False(overLimit.IsSuccess);
+        Assert.Contains("title", overLimit.Error!, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("65536", overLimit.Error!, StringComparison.Ordinal);
+        Assert.DoesNotContain("This is not a WinOLS map pack", overLimit.Error!, StringComparison.OrdinalIgnoreCase);
+
+        // Title already ending with .kp counts its exact length without adding a second suffix.
+        KpWriteResult kpAtLimit = KpCodec.Write292(pack, new KpWriteOptions(new string('A', 65_533) + ".kp", 0x1000));
+        Assert.True(kpAtLimit.IsSuccess, kpAtLimit.Error);
+
+        KpWriteResult kpOverLimit = KpCodec.Write292(pack, new KpWriteOptions(new string('A', 65_534) + ".kp", 0x1000));
+        Assert.False(kpOverLimit.IsSuccess);
+        Assert.Contains("title", kpOverLimit.Error!, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void SkipsUndefinedShapeEnumWhileKeepingValidSiblings()
+    {
+        var pack = new MapPack
+        {
+            SourceFormat = MapFormat.Xdf,
+            BinSize = 0x1000,
+            Maps =
+            [
+                MakeScalar(0, 0x10, name: "ValidScalar"),
+                MakeScalar(1, 0x20, name: "BadShape") with { Shape = (Shape)99 },
+            ],
+        };
+
+        KpWriteResult res = KpCodec.Write292(pack, new KpWriteOptions("UndefinedShape", 0x1000));
+        Assert.True(res.IsSuccess, res.Error);
+        Assert.Equal(1, res.MapsWritten);
+        SkippedItem skipped = Assert.Single(res.Skipped);
+        Assert.Equal("BadShape", skipped.Name);
+        Assert.Contains("unsupported shape", skipped.Reason, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void SwapIfIdPresentFallsBackToDescriptionWhenIdIsWhitespace()
+    {
+        var pack = new MapPack
+        {
+            SourceFormat = MapFormat.A2l,
+            BinSize = 0x1000,
+            Maps =
+            [
+                MakeScalar(0, 0x10, name: "KFZW", id: "   ", description: "Ignition timing"),
+            ],
+        };
+
+        KpWriteResult res = KpCodec.Write292(pack, new KpWriteOptions("WhitespaceId", 0x1000, KpNaming.SwapIfIdPresent));
+        Assert.True(res.IsSuccess, res.Error);
+
+        ReadResult back = KpCodec.Read(res.Bytes, 0x1000);
+        Assert.True(back.IsSuccess, back.Error);
+        MapEntry m = Assert.Single(back.Pack!.Maps);
+        Assert.Equal(("Ignition timing", "KFZW", ""), (m.Name, m.Id, m.Description));
+    }
+
+    [Fact]
+    public void RejectsFloat32UnderflowInLabelAxisInsteadOfAcceptingZeros()
+    {
+        var pack = new MapPack
+        {
+            SourceFormat = MapFormat.Xdf,
+            BinSize = 0x1000,
+            Maps =
+            [
+                new MapEntry
+                {
+                    Index = 0,
+                    Name = "UnderflowCurve",
+                    Shape = Shape.Curve,
+                    Offset = 0x100,
+                    Rows = 1,
+                    Cols = 2,
+                    Cell = CellType.U8,
+                    Scale = LinearScale.Identity,
+                    X = new LabelAxis(["1e-50", "2e-50"], unit: "s", name: "Tiny"),
+                },
+            ],
+        };
+
+        // 1e-50 underflows to 0.0f in float32, so the writer falls back to ordinal rather than writing [0, 0].
+        KpWriteResult res = KpCodec.Write292(pack, new KpWriteOptions("UnderflowAxis", 0x1000));
+        Assert.True(res.IsSuccess, res.Error);
+        Assert.Equal(0, res.FreeEditableAxes);
+        Assert.Equal(1, res.OrdinalFallbackAxes);
+
+        ReadResult back = KpCodec.Read(res.Bytes, 0x1000);
+        Assert.True(back.IsSuccess, back.Error);
+        IndexAxis ix = Assert.IsType<IndexAxis>(Assert.Single(back.Pack!.Maps).X);
+        Assert.Equal((2, "Tiny"), (ix.Count, ix.Name));
+
+        // Direct verifier check also rejects non-zero -> 0 underflow when comparing LabelAxes.
+        var want = new LabelAxis(["1e-50", "2e-50"], unit: "s", name: "Tiny");
+        var gotZeros = new LabelAxis(["0", "0"], unit: "s", numericValues: [0.0, 0.0], name: "Tiny");
+        Assert.False(Kp292Verifier.TryVerifyAxisEq("UnderflowCurve", "X", Shape.Curve, want, gotZeros, 2, false, default, out string? error));
+        Assert.NotNull(error);
+    }
+
+    [Fact]
+    public void VerifierRejectsAxisMetadataAndShapeMismatches()
+    {
+        var dataWant = new DataAxis(0x100, CellType.U16Lo, signed: false, count: 4, LinearScale.Identity, unit: "rpm", decimals: 1, name: "Speed");
+        Assert.True(Kp292Verifier.TryVerifyAxisEq("M", "X", Shape.Curve, dataWant, dataWant, 4, false, default, out _));
+
+        Assert.False(Kp292Verifier.TryVerifyAxisEq("M", "X", Shape.Curve, dataWant, dataWant with { Name = "Other" }, 4, false, default, out _));
+        Assert.False(Kp292Verifier.TryVerifyAxisEq("M", "X", Shape.Curve, dataWant, dataWant with { Unit = "km/h" }, 4, false, default, out _));
+        Assert.False(Kp292Verifier.TryVerifyAxisEq("M", "X", Shape.Curve, dataWant, dataWant with { Decimals = 3 }, 4, false, default, out _));
+
+        var labelWant = new LabelAxis(["10", "20"], unit: "%", name: "Load");
+        var labelGot = new LabelAxis(["10", "20"], unit: "%", numericValues: [10.0, 20.0], name: "Load");
+        Assert.True(Kp292Verifier.TryVerifyAxisEq("M", "X", Shape.Map, labelWant, labelGot, 2, false, default, out _));
+        Assert.False(Kp292Verifier.TryVerifyAxisEq("M", "X", Shape.Map, labelWant, labelGot with { Name = "Other" }, 2, false, default, out _));
+        Assert.False(Kp292Verifier.TryVerifyAxisEq("M", "X", Shape.Map, labelWant, labelGot with { Unit = "deg" }, 2, false, default, out _));
+
+        var indexWant = new IndexAxis(3, name: "Col");
+        Assert.True(Kp292Verifier.TryVerifyAxisEq("M", "X", Shape.Curve, indexWant, new IndexAxis(3, name: "Col"), 3, false, default, out _));
+        Assert.False(Kp292Verifier.TryVerifyAxisEq("M", "X", Shape.Curve, indexWant, new IndexAxis(3, name: "Other"), 3, false, default, out _));
+
+        // Shape-specific fallback arms reject scalar/non-scalar confusion.
+        Assert.False(Kp292Verifier.TryVerifyAxisEq("M", "X", Shape.Scalar, null, new IndexAxis(1), 1, false, default, out _));
+        Assert.False(Kp292Verifier.TryVerifyAxisEq("M", "X", Shape.Curve, new IndexAxis(1), null, 1, false, default, out _));
+        Assert.True(Kp292Verifier.TryVerifyAxisEq("M", "X", Shape.Scalar, new IndexAxis(1), null, 1, false, default, out _));
+    }
+
+    [Fact]
+    public void ByteBufThrowsImmediatelyOnCapacityOverflow()
+    {
+        var buf = new ByteBuf(64);
+        buf.WriteU8(1);
+
+        Assert.Throws<InvalidOperationException>(() => buf.WriteZeros(int.MaxValue));
+        Assert.Equal(1, buf.Length);
     }
 
     // Optional local real-file cross-check (set MAPPACK_FIXTURES_DIR to run)

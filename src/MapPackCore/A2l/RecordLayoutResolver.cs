@@ -1,6 +1,6 @@
 namespace MapPackCore.A2l;
 
-/// <summary>Helpers for mapping ASAP2 data types, alignments, and RECORD_LAYOUT structures.</summary>
+/// <summary>Helpers for mapping ASAP2 data types, alignments, RECORD_LAYOUT structures, and BIN layout reads.</summary>
 internal static class RecordLayoutResolver
 {
     public static uint ByteSize(A2lDataType dtype) => dtype switch
@@ -83,15 +83,130 @@ internal static class RecordLayoutResolver
     public static bool TryAlignFor(ulong position, A2lDataType dtype, A2lAlignment alignment, out ulong aligned) =>
         TryAlign(position, alignment.Of(dtype), out aligned);
 
-    public static A2lLayoutItem? FindFncValues(A2lRecordLayout layout)
+    public static bool TryAdvance(ulong position, A2lDataType dtype, uint count, out ulong nextPosition)
     {
-        foreach (A2lLayoutItem item in layout.Items)
+        uint elemSize = ByteSize(dtype);
+        if (elemSize == 0)
         {
-            if (item.Kind == A2lLayoutItemKind.FncValues)
-                return item;
+            nextPosition = 0;
+            return false;
         }
 
-        return null;
+        ulong delta = (ulong)count * elemSize;
+        if (position > SegmentMapper.AddressSpaceEnd || delta > SegmentMapper.AddressSpaceEnd - position)
+        {
+            nextPosition = 0;
+            return false;
+        }
+
+        nextPosition = position + delta;
+        return true;
+    }
+
+    public static bool TryApplyCalibrationOffset(uint baseAddress, long calibrationOffset, out uint effectiveAddress)
+    {
+        if (calibrationOffset == 0)
+        {
+            effectiveAddress = baseAddress;
+            return true;
+        }
+
+        if (calibrationOffset > 0)
+        {
+            ulong offset = (ulong)calibrationOffset;
+            if (offset > uint.MaxValue - baseAddress)
+            {
+                effectiveAddress = 0;
+                return false;
+            }
+
+            effectiveAddress = (uint)(baseAddress + offset);
+            return true;
+        }
+
+        // Convert negative offset magnitude safely without overflowing on long.MinValue.
+        ulong magnitude = unchecked((ulong)(-(calibrationOffset + 1)) + 1UL);
+        if (magnitude > baseAddress)
+        {
+            effectiveAddress = 0;
+            return false;
+        }
+
+        effectiveAddress = (uint)(baseAddress - magnitude);
+        return true;
+    }
+
+    public static bool TryReadAxisCount(
+        ReadOnlySpan<byte> binBytes,
+        SegmentMapper mapper,
+        uint ecuAddress,
+        A2lDataType dtype,
+        bool isBigEndian,
+        out uint count,
+        out string? error)
+    {
+        count = 0;
+        error = null;
+
+        if (!TryToCellType(dtype, isBigEndian, out CellType cell, out bool signed) || cell.IsFloat())
+        {
+            error = $"unsupported NO_AXIS_PTS data type {dtype}";
+            return false;
+        }
+
+        if (!mapper.TryMapRange(ecuAddress, (uint)cell.ByteSize(), out int binOffset, out error))
+            return false;
+
+        if (!cell.TryReadRaw(binBytes, binOffset, signed, out double raw) || !double.IsFinite(raw) || raw < 0 || raw > uint.MaxValue)
+        {
+            error = $"invalid point count {raw}";
+            return false;
+        }
+
+        count = (uint)raw;
+        return true;
+    }
+
+    public static bool TryReadCells(
+        ReadOnlySpan<byte> binBytes,
+        SegmentMapper mapper,
+        uint ecuAddress,
+        CellType cell,
+        bool signed,
+        uint count,
+        out int binOffset,
+        out double[]? values,
+        out string? error)
+    {
+        binOffset = 0;
+        values = null;
+        error = null;
+
+        ulong totalBytes64 = (ulong)count * (ulong)cell.ByteSize();
+        if (totalBytes64 > uint.MaxValue)
+        {
+            error = $"{count} values at 0x{ecuAddress:X} run past the end of the BIN";
+            return false;
+        }
+
+        if (!mapper.TryMapRange(ecuAddress, (uint)totalBytes64, out binOffset, out error))
+            return false;
+
+        int step = cell.ByteSize();
+        var result = new double[count];
+        for (int i = 0; i < result.Length; i++)
+        {
+            if (!cell.TryReadRaw(binBytes, binOffset + i * step, signed, out double raw))
+            {
+                error = $"value at 0x{ecuAddress + (uint)(i * step):X} runs past the end of the BIN";
+                return false;
+            }
+
+            result[i] = raw;
+        }
+
+        values = result;
+        return true;
     }
 
     public static A2lLayoutItem? FindAxisItem(A2lRecordLayout layout, A2lLayoutItemKind kind, A2lLayoutAxis axis)

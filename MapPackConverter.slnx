@@ -4,6 +4,7 @@
     <Project Path="src/MapPackCore/MapPackCore.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/MapPackConverter.App.Tests/MapPackConverter.App.Tests.csproj" />
     <Project Path="tests/MapPackCore.Tests/MapPackCore.Tests.csproj" />
   </Folder>
 </Solution>

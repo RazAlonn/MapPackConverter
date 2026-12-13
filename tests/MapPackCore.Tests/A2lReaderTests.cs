@@ -2280,6 +2280,588 @@ public class A2lReaderTests
         Assert.Contains("outside the calibration area", gapRes.Skipped[0].Reason);
     }
 
+    [Fact]
+    public void ComAxisUsesReferencedAxisPtsMaxAxisPointsForStaticLayout()
+    {
+        byte[] bin = new byte[0x200];
+        Encoding.Latin1.GetBytes("EPK1").CopyTo(bin, 0x10);
+
+        // AX_MAX4 at 0x100: count=2, MaxAxisPoints=4
+        bin[0x100] = 2;
+        bin[0x101] = 10;
+        bin[0x102] = 20;
+
+        // AX_MAX2 at 0x110: count=2, MaxAxisPoints=2
+        bin[0x110] = 2;
+        bin[0x111] = 30;
+        bin[0x112] = 40;
+
+        // MAP_CONTIG_COM values at 0x130: 2x2 contiguous
+        bin[0x130] = 1;
+        bin[0x131] = 2;
+        bin[0x132] = 3;
+        bin[0x133] = 4;
+
+        // MAP_SAO_TRAILING_Y at 0x140: FNC_VALUES reserves maxCols(4)*maxRows(2) = 8 bytes -> Y axis at 0x148
+        bin[0x140] = 11;
+        bin[0x141] = 12;
+        bin[0x142] = 13;
+        bin[0x143] = 14;
+        bin[0x148] = 50;
+        bin[0x149] = 60;
+
+        const string a2l = """
+            /begin PROJECT ComMax ""
+              /begin MODULE ECU ""
+                /begin MOD_COMMON "" BYTE_ORDER MSB_LAST /end MOD_COMMON
+                /begin MOD_PAR ""
+                  ADDR_EPK 0x80000010
+                  EPK "EPK1"
+                  /begin MEMORY_SEGMENT Code "" CODE FLASH INTERN 0x80000000 0x100 -1 -1 -1 -1 -1 /end MEMORY_SEGMENT
+                  /begin MEMORY_SEGMENT Cal  "" DATA FLASH INTERN 0x80000100 0x100 -1 -1 -1 -1 -1 /end MEMORY_SEGMENT
+                /end MOD_PAR
+                /begin RECORD_LAYOUT RL_Ax
+                  NO_AXIS_PTS_X 1 UBYTE
+                  AXIS_PTS_X    2 UBYTE INDEX_INCR DIRECT
+                /end RECORD_LAYOUT
+                /begin RECORD_LAYOUT RL_StaticRow
+                  STATIC_RECORD_LAYOUT
+                  FNC_VALUES 1 UBYTE ROW_DIR DIRECT
+                /end RECORD_LAYOUT
+                /begin RECORD_LAYOUT RL_SaoTrailingY
+                  STATIC_ADDRESS_OFFSETS
+                  FNC_VALUES 1 UBYTE ROW_DIR DIRECT
+                  AXIS_PTS_Y 2 UBYTE INDEX_INCR DIRECT
+                /end RECORD_LAYOUT
+                /begin COMPU_METHOD cm_id "" IDENTICAL "%4.0" "" /end COMPU_METHOD
+                /begin AXIS_PTS AX_MAX4 "" 0x80000100 rpm RL_Ax 0 cm_id 4 0 255 /end AXIS_PTS
+                /begin AXIS_PTS AX_MAX2 "" 0x80000110 rpm RL_Ax 0 cm_id 2 0 255 /end AXIS_PTS
+                /begin CHARACTERISTIC MAP_STRIDED_COM "" MAP 0x80000120 RL_StaticRow 0 cm_id 0 255
+                  /begin AXIS_DESCR COM_AXIS rpm cm_id 2 0 255 AXIS_PTS_REF AX_MAX4 /end AXIS_DESCR
+                  /begin AXIS_DESCR FIX_AXIS load cm_id 2 0 100 FIX_AXIS_PAR_DIST 10 10 2 /end AXIS_DESCR
+                /end CHARACTERISTIC
+                /begin CHARACTERISTIC MAP_CONTIG_COM "" MAP 0x80000130 RL_StaticRow 0 cm_id 0 255
+                  /begin AXIS_DESCR COM_AXIS rpm cm_id 4 0 255 AXIS_PTS_REF AX_MAX2 /end AXIS_DESCR
+                  /begin AXIS_DESCR FIX_AXIS load cm_id 2 0 100 FIX_AXIS_PAR_DIST 10 10 2 /end AXIS_DESCR
+                /end CHARACTERISTIC
+                /begin CHARACTERISTIC MAP_SAO_TRAILING_Y "" MAP 0x80000140 RL_SaoTrailingY 0 cm_id 0 255
+                  /begin AXIS_DESCR COM_AXIS rpm cm_id 2 0 255 AXIS_PTS_REF AX_MAX4 /end AXIS_DESCR
+                  /begin AXIS_DESCR STD_AXIS load cm_id 2 0 100 /end AXIS_DESCR
+                /end CHARACTERISTIC
+              /end MODULE
+            /end PROJECT
+            """;
+
+        A2lReadResult res = A2lReader.Read(Encoding.UTF8.GetBytes(a2l), bin);
+        Assert.True(res.IsSuccess, res.Error);
+        Assert.Equal(2, res.Pack!.Maps.Count);
+        Assert.Single(res.Skipped);
+        Assert.Contains(res.Skipped, s => s.Name == "MAP_STRIDED_COM" && s.Reason.Contains("strided rows"));
+
+        MapEntry contig = res.Pack.Maps.Single(m => m.Name == "MAP_CONTIG_COM");
+        Assert.Equal([1.0, 2.0, 3.0, 4.0], contig.TryReadPhysicalValues(bin));
+
+        MapEntry trailingY = res.Pack.Maps.Single(m => m.Name == "MAP_SAO_TRAILING_Y");
+        Assert.Equal(0x140, trailingY.Offset);
+        DataAxis yAxis = Assert.IsType<DataAxis>(trailingY.Y);
+        Assert.Equal(0x148, yAxis.Offset);
+        Assert.Equal(2, yAxis.Count);
+    }
+
+    [Fact]
+    public void RejectsSharedAxisPtsAndInlineStdAxisOutsideAllowedArea()
+    {
+        // Layout: Code1 [0x00..0x80), Gap [0x80..0xA0), Code2 [0xA0..0x100), Cal [0x100..0x200)
+        byte[] bin = new byte[0x200];
+        Encoding.Latin1.GetBytes("EPK1").CopyTo(bin, 0x10);
+
+        // AX_CODE at 0x40 (inside Code1)
+        bin[0x40] = 2; bin[0x41] = 10; bin[0x42] = 20;
+
+        // AX_GAP_PTS at 0x7E (count in Code1, 2 pts span 0x7F..0x81 into unmapped gap)
+        bin[0x7E] = 2; bin[0x7F] = 10; bin[0x80] = 20;
+
+        // CRV_STD_GAP_PTS at 0x9D (count at 0x9D & pts 0x9E..0x9F in gap, values 0xA0..0xA1 in Code2)
+        // AX_GAP_COUNT at 0x9F (count at 0x9F in gap, pts 0xA0..0xA1 in Code2)
+        bin[0x9D] = 2; bin[0x9E] = 1; bin[0x9F] = 2; bin[0xA0] = 10; bin[0xA1] = 20;
+
+        // CRV_STD_CODE_PTS at 0xFD (count 0xFD & pts 0xFE..0xFF in Code2, values 0x100..0x101 in Cal)
+        // CRV_STD_CODE_COUNT at 0xFF (count 0xFF in Code2, pts 0x100..0x101 in Cal, values 0x102..0x103 in Cal)
+        bin[0xFD] = 2; bin[0xFE] = 1; bin[0xFF] = 2;
+        bin[0x100] = 5; bin[0x101] = 6; bin[0x102] = 7; bin[0x103] = 8;
+
+        // Values in Cal for COM_AXIS curves
+        bin[0x110] = 1; bin[0x111] = 2;
+        bin[0x114] = 1; bin[0x115] = 2;
+        bin[0x118] = 1; bin[0x119] = 2;
+        bin[0x11C] = 1; bin[0x11D] = 2;
+
+        const string a2l = """
+            /begin PROJECT AxisArea ""
+              /begin MODULE ECU ""
+                /begin MOD_COMMON "" BYTE_ORDER MSB_LAST /end MOD_COMMON
+                /begin MOD_PAR ""
+                  ADDR_EPK 0x80000010
+                  EPK "EPK1"
+                  /begin MEMORY_SEGMENT Code1 "" CODE FLASH INTERN 0x80000000 0x80  -1 -1 -1 -1 -1 /end MEMORY_SEGMENT
+                  /begin MEMORY_SEGMENT Code2 "" CODE FLASH INTERN 0x800000A0 0x60  -1 -1 -1 -1 -1 /end MEMORY_SEGMENT
+                  /begin MEMORY_SEGMENT Cal   "" DATA FLASH INTERN 0x80000100 0x100 -1 -1 -1 -1 -1 /end MEMORY_SEGMENT
+                /end MOD_PAR
+                /begin RECORD_LAYOUT RL_Ub FNC_VALUES 1 UBYTE ROW_DIR DIRECT /end RECORD_LAYOUT
+                /begin RECORD_LAYOUT RL_Ax
+                  NO_AXIS_PTS_X 1 UBYTE
+                  AXIS_PTS_X    2 UBYTE INDEX_INCR DIRECT
+                /end RECORD_LAYOUT
+                /begin RECORD_LAYOUT RL_CrvStd
+                  NO_AXIS_PTS_X 1 UBYTE
+                  AXIS_PTS_X    2 UBYTE INDEX_INCR DIRECT
+                  FNC_VALUES    3 UBYTE ROW_DIR DIRECT
+                /end RECORD_LAYOUT
+                /begin COMPU_METHOD cm_id "" IDENTICAL "%4.0" "" /end COMPU_METHOD
+                /begin AXIS_PTS AX_CODE      "" 0x80000040 rpm RL_Ax 0 cm_id 4 0 255 /end AXIS_PTS
+                /begin AXIS_PTS AX_GAP_PTS   "" 0x8000007E rpm RL_Ax 0 cm_id 4 0 255 /end AXIS_PTS
+                /begin AXIS_PTS AX_GAP_COUNT "" 0x8000009F rpm RL_Ax 0 cm_id 4 0 255 /end AXIS_PTS
+                /begin AXIS_PTS AX_RAM       "" 0x70000000 rpm RL_Ax 0 cm_id 4 0 255 /end AXIS_PTS
+                /begin CHARACTERISTIC CRV_COM_CODE "" CURVE 0x80000110 RL_Ub 0 cm_id 0 255
+                  /begin AXIS_DESCR COM_AXIS rpm cm_id 4 0 255 AXIS_PTS_REF AX_CODE /end AXIS_DESCR
+                /end CHARACTERISTIC
+                /begin CHARACTERISTIC CRV_COM_GAP_PTS "" CURVE 0x80000114 RL_Ub 0 cm_id 0 255
+                  /begin AXIS_DESCR COM_AXIS rpm cm_id 4 0 255 AXIS_PTS_REF AX_GAP_PTS /end AXIS_DESCR
+                /end CHARACTERISTIC
+                /begin CHARACTERISTIC CRV_COM_GAP_COUNT "" CURVE 0x80000118 RL_Ub 0 cm_id 0 255
+                  /begin AXIS_DESCR COM_AXIS rpm cm_id 4 0 255 AXIS_PTS_REF AX_GAP_COUNT /end AXIS_DESCR
+                /end CHARACTERISTIC
+                /begin CHARACTERISTIC CRV_COM_RAM "" CURVE 0x8000011C RL_Ub 0 cm_id 0 255
+                  /begin AXIS_DESCR COM_AXIS rpm cm_id 4 0 255 AXIS_PTS_REF AX_RAM /end AXIS_DESCR
+                /end CHARACTERISTIC
+                /begin CHARACTERISTIC CRV_STD_CODE_PTS "" CURVE 0x800000FD RL_CrvStd 0 cm_id 0 255
+                  /begin AXIS_DESCR STD_AXIS rpm cm_id 4 0 255 /end AXIS_DESCR
+                /end CHARACTERISTIC
+                /begin CHARACTERISTIC CRV_STD_CODE_COUNT "" CURVE 0x800000FF RL_CrvStd 0 cm_id 0 255
+                  /begin AXIS_DESCR STD_AXIS rpm cm_id 4 0 255 /end AXIS_DESCR
+                /end CHARACTERISTIC
+                /begin CHARACTERISTIC CRV_STD_GAP_PTS "" CURVE 0x8000009D RL_CrvStd 0 cm_id 0 255
+                  /begin AXIS_DESCR STD_AXIS rpm cm_id 4 0 255 /end AXIS_DESCR
+                /end CHARACTERISTIC
+                /begin CHARACTERISTIC CRV_STD_RAM "" CURVE 0x70000000 RL_CrvStd 0 cm_id 0 255
+                  /begin AXIS_DESCR STD_AXIS rpm cm_id 4 0 255 /end AXIS_DESCR
+                /end CHARACTERISTIC
+              /end MODULE
+            /end PROJECT
+            """;
+
+        byte[] a2lBytes = Encoding.UTF8.GetBytes(a2l);
+
+        // Calibration-only mode rejects every CODE, gap, and RAM axis.
+        A2lReadResult calOnly = A2lReader.Read(a2lBytes, bin);
+        Assert.True(calOnly.IsSuccess, calOnly.Error);
+        Assert.Empty(calOnly.Pack!.Maps);
+        Assert.Equal(8, calOnly.Skipped.Count);
+        Assert.Contains(calOnly.Skipped, s => s.Name == "CRV_STD_CODE_PTS" && s.Reason.Contains("outside the calibration area"));
+        Assert.Contains(calOnly.Skipped, s => s.Name == "CRV_STD_CODE_COUNT" && s.Reason.Contains("outside the calibration area"));
+        Assert.Contains(calOnly.Skipped, s => s.Name == "CRV_STD_GAP_PTS" && s.Reason.Contains("outside the calibration area"));
+
+        // IncludeNonCalibrationFlash accepts CODE axes but still rejects RAM and unmapped FLASH gaps.
+        A2lReadResult allFlash = A2lReader.Read(a2lBytes, bin, new A2lOptions(IncludeNonCalibrationFlash: true));
+        Assert.True(allFlash.IsSuccess, allFlash.Error);
+        Assert.Equal(
+            ["CRV_COM_CODE", "CRV_STD_CODE_PTS", "CRV_STD_CODE_COUNT"],
+            allFlash.Pack!.Maps.Select(m => m.Name).ToArray());
+        Assert.Equal(5, allFlash.Skipped.Count);
+        Assert.Contains(allFlash.Skipped, s => s.Name == "CRV_COM_GAP_PTS");
+        Assert.Contains(allFlash.Skipped, s => s.Name == "CRV_COM_GAP_COUNT");
+        Assert.Contains(allFlash.Skipped, s => s.Name == "CRV_COM_RAM");
+        Assert.Contains(allFlash.Skipped, s => s.Name == "CRV_STD_GAP_PTS" && s.Reason.Contains("outside the calibration area"));
+        Assert.Contains(allFlash.Skipped, s => s.Name == "CRV_STD_RAM");
+    }
+
+    [Fact]
+    public void ComAxisHonorsAxisDescrConversionFormatAndPhysUnitOverrides()
+    {
+        byte[] bin = new byte[0x200];
+        Encoding.Latin1.GetBytes("EPK1").CopyTo(bin, 0x10);
+
+        // AX_NO_COMPU at 0x100: count=3, [10, 20, 30]
+        bin[0x100] = 3; bin[0x101] = 10; bin[0x102] = 20; bin[0x103] = 30;
+        // AX_WITH_COMPU at 0x110: count=2, [100, 200]
+        bin[0x110] = 2; bin[0x111] = 100; bin[0x112] = 200;
+
+        const string a2l = """
+            /begin PROJECT ComOverride ""
+              /begin MODULE ECU ""
+                /begin MOD_COMMON "" BYTE_ORDER MSB_LAST /end MOD_COMMON
+                /begin MOD_PAR ""
+                  ADDR_EPK 0x80000010
+                  EPK "EPK1"
+                  /begin MEMORY_SEGMENT Code "" CODE FLASH INTERN 0x80000000 0x100 -1 -1 -1 -1 -1 /end MEMORY_SEGMENT
+                  /begin MEMORY_SEGMENT Cal  "" DATA FLASH INTERN 0x80000100 0x100 -1 -1 -1 -1 -1 /end MEMORY_SEGMENT
+                /end MOD_PAR
+                /begin RECORD_LAYOUT RL_Ub FNC_VALUES 1 UBYTE ROW_DIR DIRECT /end RECORD_LAYOUT
+                /begin RECORD_LAYOUT RL_Ax
+                  NO_AXIS_PTS_X 1 UBYTE
+                  AXIS_PTS_X    2 UBYTE INDEX_INCR DIRECT
+                /end RECORD_LAYOUT
+                /begin COMPU_METHOD cm_id    "" IDENTICAL "%4.0" ""     /end COMPU_METHOD
+                /begin COMPU_METHOD cm_scale "" LINEAR    "%6.1" "bar"  COEFFS_LINEAR 0.5  0.0 /end COMPU_METHOD
+                /begin COMPU_METHOD cm_orig  "" LINEAR    "%6.0" "rpm"  COEFFS_LINEAR 1.0  0.0 /end COMPU_METHOD
+                /begin COMPU_METHOD cm_alt   "" LINEAR    "%6.2" "krpm" COEFFS_LINEAR 0.01 0.0 /end COMPU_METHOD
+                /begin AXIS_PTS AX_NO_COMPU   "" 0x80000100 press RL_Ax 0 NO_COMPU_METHOD 4 0 255 /end AXIS_PTS
+                /begin AXIS_PTS AX_WITH_COMPU "" 0x80000110 rpm   RL_Ax 0 cm_orig         4 0 255 /end AXIS_PTS
+                /begin CHARACTERISTIC CRV_FROM_NOCOMPU "" CURVE 0x80000120 RL_Ub 0 cm_id 0 255
+                  /begin AXIS_DESCR COM_AXIS press cm_scale 4 0 100
+                    AXIS_PTS_REF AX_NO_COMPU
+                    FORMAT "%6.3"
+                    PHYS_UNIT "MPa"
+                  /end AXIS_DESCR
+                /end CHARACTERISTIC
+                /begin CHARACTERISTIC CRV_OVERRIDE_COMPU "" CURVE 0x80000130 RL_Ub 0 cm_id 0 255
+                  /begin AXIS_DESCR COM_AXIS rpm cm_alt 4 0 10
+                    AXIS_PTS_REF AX_WITH_COMPU
+                    FORMAT "%6.4"
+                    PHYS_UNIT "kRPM"
+                  /end AXIS_DESCR
+                /end CHARACTERISTIC
+                /begin CHARACTERISTIC CRV_OVERRIDE_FMT_UNIT "" CURVE 0x80000140 RL_Ub 0 cm_id 0 255
+                  /begin AXIS_DESCR COM_AXIS rpm NO_COMPU_METHOD 4 0 1000
+                    AXIS_PTS_REF AX_WITH_COMPU
+                    FORMAT "%6.2"
+                    PHYS_UNIT "1/min"
+                  /end AXIS_DESCR
+                /end CHARACTERISTIC
+                /begin CHARACTERISTIC CRV_INHERIT_DEFAULTS "" CURVE 0x80000150 RL_Ub 0 cm_id 0 255
+                  /begin AXIS_DESCR COM_AXIS rpm NO_COMPU_METHOD 4 0 1000
+                    AXIS_PTS_REF AX_WITH_COMPU
+                  /end AXIS_DESCR
+                /end CHARACTERISTIC
+              /end MODULE
+            /end PROJECT
+            """;
+
+        A2lReadResult res = A2lReader.Read(Encoding.UTF8.GetBytes(a2l), bin);
+        Assert.True(res.IsSuccess, res.Error);
+        Assert.Equal(4, res.Pack!.Maps.Count);
+
+        DataAxis fromNoCompu = Assert.IsType<DataAxis>(res.Pack.Maps.Single(m => m.Name == "CRV_FROM_NOCOMPU").X);
+        Assert.True(fromNoCompu.IsShared);
+        Assert.Equal(0x101, fromNoCompu.Offset);
+        Assert.Equal(new LinearScale(0.5, 0.0), fromNoCompu.Scale);
+        Assert.Equal(3, fromNoCompu.Decimals);
+        Assert.Equal("MPa", fromNoCompu.Unit);
+
+        DataAxis overrideCompu = Assert.IsType<DataAxis>(res.Pack.Maps.Single(m => m.Name == "CRV_OVERRIDE_COMPU").X);
+        Assert.True(overrideCompu.IsShared);
+        Assert.Equal(0x111, overrideCompu.Offset);
+        Assert.Equal(new LinearScale(0.01, 0.0), overrideCompu.Scale);
+        Assert.Equal(4, overrideCompu.Decimals);
+        Assert.Equal("kRPM", overrideCompu.Unit);
+
+        DataAxis overrideFmtUnit = Assert.IsType<DataAxis>(res.Pack.Maps.Single(m => m.Name == "CRV_OVERRIDE_FMT_UNIT").X);
+        Assert.True(overrideFmtUnit.IsShared);
+        Assert.Equal(new LinearScale(1.0, 0.0), overrideFmtUnit.Scale);
+        Assert.Equal(2, overrideFmtUnit.Decimals);
+        Assert.Equal("1/min", overrideFmtUnit.Unit);
+
+        DataAxis inheritDefaults = Assert.IsType<DataAxis>(res.Pack.Maps.Single(m => m.Name == "CRV_INHERIT_DEFAULTS").X);
+        Assert.True(inheritDefaults.IsShared);
+        Assert.Equal(new LinearScale(1.0, 0.0), inheritDefaults.Scale);
+        Assert.Equal(0, inheritDefaults.Decimals);
+        Assert.Equal("rpm", inheritDefaults.Unit);
+    }
+
+    [Fact]
+    public void ValBlkMatrixDimPreserves2DShapeAccepts65x65AndSkips3D()
+    {
+        byte[] bin = new byte[0x2000];
+        Encoding.Latin1.GetBytes("EPK1").CopyTo(bin, 0x10);
+        for (int i = 0; i < 12; i++)
+        {
+            bin[0x100 + i] = (byte)(i + 1);
+            bin[0x110 + i] = (byte)(i + 1);
+        }
+
+        const string a2l = """
+            /begin PROJECT MatrixBlk ""
+              /begin MODULE ECU ""
+                /begin MOD_COMMON "" BYTE_ORDER MSB_LAST /end MOD_COMMON
+                /begin MOD_PAR ""
+                  ADDR_EPK 0x80000010
+                  EPK "EPK1"
+                  /begin MEMORY_SEGMENT Code "" CODE FLASH INTERN 0x80000000 0x100  -1 -1 -1 -1 -1 /end MEMORY_SEGMENT
+                  /begin MEMORY_SEGMENT Cal  "" DATA FLASH INTERN 0x80000100 0x1F00 -1 -1 -1 -1 -1 /end MEMORY_SEGMENT
+                /end MOD_PAR
+                /begin RECORD_LAYOUT RL_UbRow FNC_VALUES 1 UBYTE ROW_DIR DIRECT /end RECORD_LAYOUT
+                /begin RECORD_LAYOUT RL_UbCol FNC_VALUES 1 UBYTE COLUMN_DIR DIRECT /end RECORD_LAYOUT
+                /begin COMPU_METHOD cm_id "" IDENTICAL "%4.0" "" /end COMPU_METHOD
+                /begin CHARACTERISTIC BLK_2D_COL "" VAL_BLK 0x80000100 RL_UbCol 0 cm_id 0 255
+                  NUMBER 12
+                  MATRIX_DIM 4 3 1
+                /end CHARACTERISTIC
+                /begin CHARACTERISTIC BLK_2D_ROW "" VAL_BLK 0x80000110 RL_UbRow 0 cm_id 0 255
+                  MATRIX_DIM 4 3 1
+                /end CHARACTERISTIC
+                /begin CHARACTERISTIC BLK_1D_TRAIL1 "" VAL_BLK 0x80000120 RL_UbRow 0 cm_id 0 255
+                  MATRIX_DIM 4 1 1
+                /end CHARACTERISTIC
+                /begin CHARACTERISTIC BLK_65X65 "" VAL_BLK 0x80000200 RL_UbRow 0 cm_id 0 255
+                  MATRIX_DIM 65 65 1
+                /end CHARACTERISTIC
+                /begin CHARACTERISTIC BLK_3D "" VAL_BLK 0x80000130 RL_UbRow 0 cm_id 0 255
+                  MATRIX_DIM 2 3 2
+                /end CHARACTERISTIC
+              /end MODULE
+            /end PROJECT
+            """;
+
+        A2lReadResult res = A2lReader.Read(Encoding.UTF8.GetBytes(a2l), bin);
+        Assert.True(res.IsSuccess, res.Error);
+        Assert.Equal(4, res.Pack!.Maps.Count);
+        Assert.Single(res.Skipped);
+        Assert.Contains(res.Skipped, s => s.Name == "BLK_3D" && s.Reason.Contains("more than 2 dimensions"));
+
+        MapEntry col2d = res.Pack.Maps.Single(m => m.Name == "BLK_2D_COL");
+        Assert.Equal(Shape.Map, col2d.Shape);
+        Assert.Equal(3, col2d.Rows);
+        Assert.Equal(4, col2d.Cols);
+        Assert.True(col2d.ColumnMajor);
+        Assert.Equal(4, Assert.IsType<IndexAxis>(col2d.X).Count);
+        Assert.Equal(3, Assert.IsType<IndexAxis>(col2d.Y).Count);
+
+        MapEntry row2d = res.Pack.Maps.Single(m => m.Name == "BLK_2D_ROW");
+        Assert.Equal(Shape.Map, row2d.Shape);
+        Assert.Equal(3, row2d.Rows);
+        Assert.Equal(4, row2d.Cols);
+        Assert.False(row2d.ColumnMajor);
+
+        MapEntry blk1d = res.Pack.Maps.Single(m => m.Name == "BLK_1D_TRAIL1");
+        Assert.Equal(Shape.Curve, blk1d.Shape);
+        Assert.Equal(1, blk1d.Rows);
+        Assert.Equal(4, blk1d.Cols);
+
+        MapEntry blk65 = res.Pack.Maps.Single(m => m.Name == "BLK_65X65");
+        Assert.Equal(Shape.Map, blk65.Shape);
+        Assert.Equal(65, blk65.Rows);
+        Assert.Equal(65, blk65.Cols);
+    }
+
+    [Fact]
+    public void RawShownFloat32PreservesDecimalsAndRejectsFloatBitMask()
+    {
+        byte[] bin = new byte[0x200];
+        Encoding.Latin1.GetBytes("EPK1").CopyTo(bin, 0x10);
+        BinaryPrimitives.WriteSingleLittleEndian(bin.AsSpan(0x100, 4), 1.2345f);
+        BinaryPrimitives.WriteSingleLittleEndian(bin.AsSpan(0x104, 4), 2.5f);
+        BinaryPrimitives.WriteUInt16LittleEndian(bin.AsSpan(0x108, 2), 42);
+        BinaryPrimitives.WriteSingleLittleEndian(bin.AsSpan(0x10C, 4), 3.0f);
+        BinaryPrimitives.WriteUInt32LittleEndian(bin.AsSpan(0x110, 4), 0x12345678u);
+
+        const string a2l = """
+            /begin PROJECT FltRawMask ""
+              /begin MODULE ECU ""
+                /begin MOD_COMMON "" BYTE_ORDER MSB_LAST /end MOD_COMMON
+                /begin MOD_PAR ""
+                  ADDR_EPK 0x80000010
+                  EPK "EPK1"
+                  /begin MEMORY_SEGMENT Code "" CODE FLASH INTERN 0x80000000 0x100 -1 -1 -1 -1 -1 /end MEMORY_SEGMENT
+                  /begin MEMORY_SEGMENT Cal  "" DATA FLASH INTERN 0x80000100 0x100 -1 -1 -1 -1 -1 /end MEMORY_SEGMENT
+                /end MOD_PAR
+                /begin RECORD_LAYOUT RL_F32 FNC_VALUES 1 FLOAT32_IEEE ROW_DIR DIRECT /end RECORD_LAYOUT
+                /begin RECORD_LAYOUT RL_U16 FNC_VALUES 1 UWORD ROW_DIR DIRECT /end RECORD_LAYOUT
+                /begin RECORD_LAYOUT RL_U32 FNC_VALUES 1 ULONG ROW_DIR DIRECT /end RECORD_LAYOUT
+                /begin COMPU_METHOD cm_id "" IDENTICAL "%6.2" "" /end COMPU_METHOD
+                /begin COMPU_METHOD cm_form "" FORM "%6.4" "ms"
+                  /begin FORMULA "X1 * X1" /end FORMULA
+                /end COMPU_METHOD
+                /begin CHARACTERISTIC FLT_RAW_FORM "" VALUE 0x80000100 RL_F32 0 cm_form -100 100 /end CHARACTERISTIC
+                /begin CHARACTERISTIC FLT_RAW_FMT_OV "" VALUE 0x80000104 RL_F32 0 cm_form -100 100
+                  FORMAT "%8.5"
+                /end CHARACTERISTIC
+                /begin CHARACTERISTIC U16_RAW_FORM "" VALUE 0x80000108 RL_U16 0 cm_form 0 65535 /end CHARACTERISTIC
+                /begin CHARACTERISTIC FLT_BITMASK "" VALUE 0x8000010C RL_F32 0 cm_id -100 100
+                  BIT_MASK 0xFFFFFFFF
+                /end CHARACTERISTIC
+                /begin CHARACTERISTIC U32_FULLMASK "" VALUE 0x80000110 RL_U32 0 cm_id 0 4294967295
+                  BIT_MASK 0xFFFFFFFF
+                /end CHARACTERISTIC
+              /end MODULE
+            /end PROJECT
+            """;
+
+        A2lReadResult res = A2lReader.Read(Encoding.UTF8.GetBytes(a2l), bin);
+        Assert.True(res.IsSuccess, res.Error);
+        Assert.Equal(4, res.Pack!.Maps.Count);
+        Assert.Equal(3, res.RawShownCount);
+        Assert.Single(res.Skipped);
+        Assert.Contains(res.Skipped, s => s.Name == "FLT_BITMASK" && s.Reason.Contains("bitfield"));
+
+        MapEntry fltRaw = res.Pack.Maps.Single(m => m.Name == "FLT_RAW_FORM");
+        Assert.Equal(LinearScale.Identity, fltRaw.Scale);
+        Assert.Equal(string.Empty, fltRaw.Unit);
+        Assert.Equal(4, fltRaw.Decimals);
+
+        MapEntry fltOv = res.Pack.Maps.Single(m => m.Name == "FLT_RAW_FMT_OV");
+        Assert.Equal(5, fltOv.Decimals);
+
+        MapEntry u16Raw = res.Pack.Maps.Single(m => m.Name == "U16_RAW_FORM");
+        Assert.Equal(0, u16Raw.Decimals);
+
+        Assert.Contains(res.Pack.Maps, m => m.Name == "U32_FULLMASK");
+    }
+
+    [Fact]
+    public void NormalizesNoInputQuantitySentinelAcrossAxisKinds()
+    {
+        byte[] bin = new byte[0x200];
+        Encoding.Latin1.GetBytes("EPK1").CopyTo(bin, 0x10);
+        bin[0x100] = 2; bin[0x101] = 10; bin[0x102] = 20;
+        bin[0x110] = 2; bin[0x111] = 30; bin[0x112] = 40;
+        bin[0x140] = 2; bin[0x141] = 1; bin[0x142] = 2; bin[0x143] = 5; bin[0x144] = 6;
+
+        const string a2l = """
+            /begin PROJECT NoIq ""
+              /begin MODULE ECU ""
+                /begin MOD_COMMON "" BYTE_ORDER MSB_LAST /end MOD_COMMON
+                /begin MOD_PAR ""
+                  ADDR_EPK 0x80000010
+                  EPK "EPK1"
+                  /begin MEMORY_SEGMENT Code "" CODE FLASH INTERN 0x80000000 0x100 -1 -1 -1 -1 -1 /end MEMORY_SEGMENT
+                  /begin MEMORY_SEGMENT Cal  "" DATA FLASH INTERN 0x80000100 0x100 -1 -1 -1 -1 -1 /end MEMORY_SEGMENT
+                /end MOD_PAR
+                /begin RECORD_LAYOUT RL_Ub FNC_VALUES 1 UBYTE ROW_DIR DIRECT /end RECORD_LAYOUT
+                /begin RECORD_LAYOUT RL_Ax
+                  NO_AXIS_PTS_X 1 UBYTE
+                  AXIS_PTS_X    2 UBYTE INDEX_INCR DIRECT
+                /end RECORD_LAYOUT
+                /begin RECORD_LAYOUT RL_CrvStd
+                  NO_AXIS_PTS_X 1 UBYTE
+                  AXIS_PTS_X    2 UBYTE INDEX_INCR DIRECT
+                  FNC_VALUES    3 UBYTE ROW_DIR DIRECT
+                /end RECORD_LAYOUT
+                /begin COMPU_METHOD cm_id "" IDENTICAL "%4.0" "" /end COMPU_METHOD
+                /begin AXIS_PTS AX_RPM   "" 0x80000100 rpm               RL_Ax 0 cm_id 4 0 255 /end AXIS_PTS
+                /begin AXIS_PTS AX_NO_IQ "" 0x80000110 NO_INPUT_QUANTITY RL_Ax 0 cm_id 4 0 255 /end AXIS_PTS
+                /begin CHARACTERISTIC CRV_COM_FALLBACK "" CURVE 0x80000120 RL_Ub 0 cm_id 0 255
+                  /begin AXIS_DESCR COM_AXIS NO_INPUT_QUANTITY cm_id 4 0 255 AXIS_PTS_REF AX_RPM /end AXIS_DESCR
+                /end CHARACTERISTIC
+                /begin CHARACTERISTIC CRV_COM_EMPTY "" CURVE 0x80000130 RL_Ub 0 cm_id 0 255
+                  /begin AXIS_DESCR COM_AXIS NO_INPUT_QUANTITY cm_id 4 0 255 AXIS_PTS_REF AX_NO_IQ /end AXIS_DESCR
+                /end CHARACTERISTIC
+                /begin CHARACTERISTIC CRV_STD_EMPTY "" CURVE 0x80000140 RL_CrvStd 0 cm_id 0 255
+                  /begin AXIS_DESCR STD_AXIS NO_INPUT_QUANTITY cm_id 4 0 255 /end AXIS_DESCR
+                /end CHARACTERISTIC
+                /begin CHARACTERISTIC CRV_FIX_EMPTY "" CURVE 0x80000150 RL_Ub 0 cm_id 0 255
+                  /begin AXIS_DESCR FIX_AXIS NO_INPUT_QUANTITY cm_id 2 0 10 FIX_AXIS_PAR_DIST 0 1 2 /end AXIS_DESCR
+                /end CHARACTERISTIC
+              /end MODULE
+            /end PROJECT
+            """;
+
+        A2lReadResult res = A2lReader.Read(Encoding.UTF8.GetBytes(a2l), bin);
+        Assert.True(res.IsSuccess, res.Error);
+        Assert.Equal("rpm", res.Pack!.Maps.Single(m => m.Name == "CRV_COM_FALLBACK").X!.Name);
+        Assert.Equal(string.Empty, res.Pack.Maps.Single(m => m.Name == "CRV_COM_EMPTY").X!.Name);
+        Assert.Equal(string.Empty, res.Pack.Maps.Single(m => m.Name == "CRV_STD_EMPTY").X!.Name);
+        Assert.Equal(string.Empty, res.Pack.Maps.Single(m => m.Name == "CRV_FIX_EMPTY").X!.Name);
+    }
+
+    [Fact]
+    public void TabNoIntpPartialMissFormatsAllAxisPointsAsRaw()
+    {
+        byte[] bin = new byte[0x200];
+        Encoding.Latin1.GetBytes("EPK1").CopyTo(bin, 0x10);
+
+        // CRV_PARTIAL_MISS: X=[0, 1, 99] (0 and 1 hit table, 99 misses with no default)
+        bin[0x100] = 3; bin[0x101] = 0; bin[0x102] = 1; bin[0x103] = 99;
+        bin[0x104] = 1; bin[0x105] = 2; bin[0x106] = 3;
+
+        // CRV_ALL_HIT: X=[0, 1] (all points hit table)
+        bin[0x110] = 2; bin[0x111] = 0; bin[0x112] = 1;
+        bin[0x113] = 4; bin[0x114] = 5;
+
+        const string a2l = """
+            /begin PROJECT PartialTab ""
+              /begin MODULE ECU ""
+                /begin MOD_COMMON "" BYTE_ORDER MSB_LAST /end MOD_COMMON
+                /begin MOD_PAR ""
+                  ADDR_EPK 0x80000010
+                  EPK "EPK1"
+                  /begin MEMORY_SEGMENT Code "" CODE FLASH INTERN 0x80000000 0x100 -1 -1 -1 -1 -1 /end MEMORY_SEGMENT
+                  /begin MEMORY_SEGMENT Cal  "" DATA FLASH INTERN 0x80000100 0x100 -1 -1 -1 -1 -1 /end MEMORY_SEGMENT
+                /end MOD_PAR
+                /begin RECORD_LAYOUT RL_Crv
+                  NO_AXIS_PTS_X 1 UBYTE
+                  AXIS_PTS_X    2 UBYTE INDEX_INCR DIRECT
+                  FNC_VALUES    3 UBYTE ROW_DIR DIRECT
+                /end RECORD_LAYOUT
+                /begin COMPU_METHOD cm_id "" IDENTICAL "%4.0" "" /end COMPU_METHOD
+                /begin COMPU_METHOD cm_partial "" TAB_NOINTP "%6.1" "deg" COMPU_TAB_REF tab_partial /end COMPU_METHOD
+                /begin COMPU_TAB tab_partial "" TAB_NOINTP 2
+                  0 10.0
+                  1 20.0
+                /end COMPU_TAB
+                /begin CHARACTERISTIC CRV_PARTIAL_MISS "" CURVE 0x80000100 RL_Crv 0 cm_id 0 255
+                  /begin AXIS_DESCR STD_AXIS mode cm_partial 8 0 255 /end AXIS_DESCR
+                /end CHARACTERISTIC
+                /begin CHARACTERISTIC CRV_ALL_HIT "" CURVE 0x80000110 RL_Crv 0 cm_id 0 255
+                  /begin AXIS_DESCR STD_AXIS mode cm_partial 8 0 255 /end AXIS_DESCR
+                /end CHARACTERISTIC
+              /end MODULE
+            /end PROJECT
+            """;
+
+        A2lReadResult res = A2lReader.Read(Encoding.UTF8.GetBytes(a2l), bin);
+        Assert.True(res.IsSuccess, res.Error);
+        Assert.Equal(1, res.RawShownCount);
+
+        LabelAxis missX = Assert.IsType<LabelAxis>(res.Pack!.Maps.Single(m => m.Name == "CRV_PARTIAL_MISS").X);
+        Assert.Equal(string.Empty, missX.Unit);
+        Assert.Equal(["0", "1", "99"], missX.Labels);
+        Assert.Equal([0.0, 1.0, 99.0], missX.NumericValues);
+
+        LabelAxis hitX = Assert.IsType<LabelAxis>(res.Pack.Maps.Single(m => m.Name == "CRV_ALL_HIT").X);
+        Assert.Equal("deg", hitX.Unit);
+        Assert.Equal(["10.0", "20.0"], hitX.Labels);
+        Assert.Equal([10.0, 20.0], hitX.NumericValues);
+    }
+
+    [Fact]
+    public void MapEntryIndexMatchesSourceCharacteristicIndexAfterSkips()
+    {
+        byte[] bin = new byte[0x200];
+        Encoding.Latin1.GetBytes("EPK1").CopyTo(bin, 0x10);
+        bin[0x110] = 11;
+        bin[0x120] = 22;
+
+        const string a2l = """
+            /begin PROJECT SourceIdx ""
+              /begin MODULE ECU ""
+                /begin MOD_COMMON "" BYTE_ORDER MSB_LAST /end MOD_COMMON
+                /begin MOD_PAR ""
+                  ADDR_EPK 0x80000010
+                  EPK "EPK1"
+                  /begin MEMORY_SEGMENT Code "" CODE FLASH INTERN 0x80000000 0x100 -1 -1 -1 -1 -1 /end MEMORY_SEGMENT
+                  /begin MEMORY_SEGMENT Cal  "" DATA FLASH INTERN 0x80000100 0x100 -1 -1 -1 -1 -1 /end MEMORY_SEGMENT
+                /end MOD_PAR
+                /begin RECORD_LAYOUT RL_Ub FNC_VALUES 1 UBYTE ROW_DIR DIRECT /end RECORD_LAYOUT
+                /begin COMPU_METHOD cm_id "" IDENTICAL "%4.0" "" /end COMPU_METHOD
+                /begin CHARACTERISTIC SKIP_ASCII "" ASCII 0x80000100 RL_Ub 0 cm_id 0 255 NUMBER 4 /end CHARACTERISTIC
+                /begin CHARACTERISTIC KEEP_ONE "" VALUE 0x80000110 RL_Ub 0 cm_id 0 255 /end CHARACTERISTIC
+                /begin CHARACTERISTIC SKIP_CUBOID "" CUBOID 0x80000114 RL_Ub 0 cm_id 0 255 /end CHARACTERISTIC
+                /begin CHARACTERISTIC SKIP_BITFIELD "" VALUE 0x80000118 RL_Ub 0 cm_id 0 15 BIT_MASK 0x0F /end CHARACTERISTIC
+                /begin CHARACTERISTIC KEEP_TWO "" VALUE 0x80000120 RL_Ub 0 cm_id 0 255 /end CHARACTERISTIC
+              /end MODULE
+            /end PROJECT
+            """;
+
+        A2lReadResult res = A2lReader.Read(Encoding.UTF8.GetBytes(a2l), bin);
+        Assert.True(res.IsSuccess, res.Error);
+        Assert.Equal(2, res.Pack!.Maps.Count);
+        Assert.Equal("KEEP_ONE", res.Pack.Maps[0].Name);
+        Assert.Equal(1, res.Pack.Maps[0].Index);
+        Assert.Equal("KEEP_TWO", res.Pack.Maps[1].Name);
+        Assert.Equal(4, res.Pack.Maps[1].Index);
+        Assert.Equal([0, 2, 3], res.Skipped.Select(s => s.Index).ToArray());
+    }
+
     // Optional local real-world checks (set MAPPACK_FIXTURES_DIR to run)
 
     [Fact]

@@ -1,6 +1,4 @@
 using System.ComponentModel;
-using System.Diagnostics;
-using System.Globalization;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
@@ -28,6 +26,9 @@ public partial class MainWindow : Window
         SelectKpNaming(KpNaming.AsIs);
         UpdateDynamicControls();
         Loaded += MainWindow_Loaded;
+        StateChanged += MainWindow_StateChanged;
+        Deactivated += MainWindow_Deactivated;
+        PreviewKeyDown += MainWindow_PreviewKeyDown;
     }
 
     private void MainWindow_Loaded(object sender, RoutedEventArgs e)
@@ -35,6 +36,21 @@ public partial class MainWindow : Window
         string[] args = Environment.GetCommandLineArgs();
         if (args.Length > 1)
             LoadPaths(args[1..], showUnsupportedError: false);
+    }
+
+    private void MainWindow_StateChanged(object? sender, EventArgs e)
+    {
+        if (WindowState == WindowState.Normal && IsLoaded)
+            SetDetailsVisible(DetailsCard.Visibility == Visibility.Visible);
+    }
+
+    private void MainWindow_Deactivated(object? sender, EventArgs e) =>
+        SetDropHighlight(false);
+
+    private void MainWindow_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape)
+            SetDropHighlight(false);
     }
 
     private void Window_Closing(object sender, CancelEventArgs e)
@@ -88,26 +104,9 @@ public partial class MainWindow : Window
         LoadPaths(dropped, showUnsupportedError: true);
     }
 
-    private void LoadPaths(string[] paths, bool showUnsupportedError)
+    internal void LoadPaths(string[] paths, bool showUnsupportedError)
     {
-        string? mapFile = null;
-        string? binFile = null;
-
-        foreach (string path in paths)
-        {
-            if (!File.Exists(path))
-                continue;
-
-            string ext = Path.GetExtension(path).ToLowerInvariant();
-            if (ext is ".bin" or ".ori")
-            {
-                binFile ??= path;
-                continue;
-            }
-
-            if (ext is ".a2l" or ".kp" or ".xdf" || DetectFileFormat(path) is not null)
-                mapFile ??= path;
-        }
+        var (mapFile, binFile) = ConversionUiRules.ClassifyDroppedPaths(paths);
 
         if (mapFile is not null)
             SetInputPath(mapFile);
@@ -139,12 +138,8 @@ public partial class MainWindow : Window
             Filter = "Map Packs (*.a2l;*.kp;*.xdf)|*.a2l;*.kp;*.xdf|ASAM A2L (*.a2l)|*.a2l|WinOLS KP (*.kp)|*.kp|TunerPro XDF (*.xdf)|*.xdf|All Files (*.*)|*.*",
         };
 
-        if (!string.IsNullOrEmpty(_inputPath))
-        {
-            string? dir = Path.GetDirectoryName(_inputPath);
-            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
-                dialog.InitialDirectory = dir;
-        }
+        if (ConversionUiRules.TryResolveInitialDirectory(_inputPath) is { } dir)
+            dialog.InitialDirectory = dir;
 
         if (dialog.ShowDialog(this) == true)
             SetInputPath(dialog.FileName);
@@ -163,18 +158,13 @@ public partial class MainWindow : Window
         _lastOutputPath = null;
         _allSkipped = [];
 
-        _suppressUiEvents = true;
-        try
+        WithSuppressedUiEvents(() =>
         {
             BinPathBox.Text = string.Empty;
             OutputPathBox.Text = string.Empty;
             FilterBox.Text = string.Empty;
             SelectKpNaming(KpNaming.AsIs);
-        }
-        finally
-        {
-            _suppressUiEvents = false;
-        }
+        });
 
         ClearError();
         HideBinPrompt();
@@ -192,11 +182,10 @@ public partial class MainWindow : Window
             Filter = "ECU BIN Files (*.bin;*.ori)|*.bin;*.ori|All Files (*.*)|*.*",
         };
 
-        if (!string.IsNullOrEmpty(_inputPath))
+        if ((ConversionUiRules.TryResolveInitialDirectory(BinPathBox.Text)
+            ?? ConversionUiRules.TryResolveInitialDirectory(_inputPath)) is { } dir)
         {
-            string? dir = Path.GetDirectoryName(_inputPath);
-            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
-                dialog.InitialDirectory = dir;
+            dialog.InitialDirectory = dir;
         }
 
         if (dialog.ShowDialog(this) == true)
@@ -218,8 +207,7 @@ public partial class MainWindow : Window
         string current = OutputPathBox.Text.Trim();
         if (!string.IsNullOrEmpty(current))
         {
-            string? dir = Path.GetDirectoryName(current);
-            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+            if (ConversionUiRules.TryResolveInitialDirectory(current) is { } dir)
                 dialog.InitialDirectory = dir;
             dialog.FileName = Path.GetFileName(current);
         }
@@ -227,21 +215,12 @@ public partial class MainWindow : Window
         if (dialog.ShowDialog(this) == true)
         {
             _outputPathEditedByUser = true;
-            _suppressUiEvents = true;
-            try
-            {
-                OutputPathBox.Text = dialog.FileName;
-            }
-            finally
-            {
-                _suppressUiEvents = false;
-            }
-
+            WithSuppressedUiEvents(() => OutputPathBox.Text = dialog.FileName);
             UpdateOutputPlaceholder();
         }
     }
 
-    private void SetInputPath(string path)
+    internal void SetInputPath(string path)
     {
         string trimmed = path.Trim();
         bool changed = !string.Equals(trimmed, _inputPath, StringComparison.OrdinalIgnoreCase);
@@ -257,24 +236,14 @@ public partial class MainWindow : Window
             _kpNamingEditedByUser = false;
             _forceShowBin = false;
             if (!string.IsNullOrEmpty(BinPathBox.Text))
-            {
-                _suppressUiEvents = true;
-                try
-                {
-                    BinPathBox.Text = string.Empty;
-                }
-                finally
-                {
-                    _suppressUiEvents = false;
-                }
-            }
+                WithSuppressedUiEvents(() => BinPathBox.Text = string.Empty);
         }
         else if (string.IsNullOrWhiteSpace(BinPathBox.Text))
         {
             _forceShowBin = false;
         }
 
-        _detectedInputFormat = string.IsNullOrEmpty(_inputPath) ? null : DetectFileFormat(_inputPath);
+        _detectedInputFormat = string.IsNullOrEmpty(_inputPath) ? null : ConversionUiRules.DetectFileFormat(_inputPath);
 
         UpdateTargetSelectionForInput();
         UpdateDefaultKpNaming();
@@ -290,11 +259,9 @@ public partial class MainWindow : Window
         if (_suppressUiEvents)
             return;
 
-        bool wasErrorOnly = ErrorBanner.Visibility == Visibility.Visible && ResultBanner.Visibility != Visibility.Visible;
         ClearError();
         HideBinPrompt();
-        if (wasErrorOnly && DetailsCard.Visibility == Visibility.Visible)
-            SetDetailsVisible(false);
+        CloseErrorOnlyDetails();
     }
 
     private void OutputPathBox_TextChanged(object sender, TextChangedEventArgs e)
@@ -306,6 +273,7 @@ public partial class MainWindow : Window
 
         _outputPathEditedByUser = !string.IsNullOrWhiteSpace(OutputPathBox.Text);
         ClearError();
+        CloseErrorOnlyDetails();
     }
 
     private void OutputPathBox_FocusChanged(object sender, KeyboardFocusChangedEventArgs e) =>
@@ -349,338 +317,9 @@ public partial class MainWindow : Window
             ClampWindowToWorkArea();
     }
 
-    private void FilterBox_TextChanged(object sender, TextChangedEventArgs e)
-    {
-        UpdateFilterPlaceholder();
-        ApplySkippedFilter();
-    }
-
-    private void FilterBox_FocusChanged(object sender, KeyboardFocusChangedEventArgs e) =>
-        UpdateFilterPlaceholder();
-
-    private void FilterBox_PreviewKeyDown(object sender, KeyEventArgs e)
-    {
-        // Keep Enter inside the filter box from triggering the default Convert button.
-        if (e.Key == Key.Enter)
-            e.Handled = true;
-    }
-
-    private void ToggleDetailsButton_Click(object sender, RoutedEventArgs e) =>
-        SetDetailsVisible(DetailsCard.Visibility != Visibility.Visible);
-
-    private void OpenOutputFolderButton_Click(object sender, RoutedEventArgs e)
-    {
-        if (string.IsNullOrWhiteSpace(_lastOutputPath))
-            return;
-
-        try
-        {
-            if (File.Exists(_lastOutputPath))
-            {
-                Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{_lastOutputPath}\"")
-                {
-                    UseShellExecute = true,
-                });
-            }
-            else if (Path.GetDirectoryName(_lastOutputPath) is { } dir && Directory.Exists(dir))
-            {
-                Process.Start(new ProcessStartInfo("explorer.exe", $"\"{dir}\"")
-                {
-                    UseShellExecute = true,
-                });
-            }
-        }
-        catch (Exception ex)
-        {
-            ShowError($"Could not open output folder: {ex.Message}");
-        }
-    }
-
-    private async void ConvertButton_Click(object sender, RoutedEventArgs e)
-    {
-        if (_isRunning)
-            return;
-
-        ClearError();
-        HideResults();
-
-        string inputPath = _inputPath.Trim();
-        string outputPath = OutputPathBox.Text.Trim();
-        string? binPath = BinSection.Visibility == Visibility.Visible && !string.IsNullOrWhiteSpace(BinPathBox.Text)
-            ? BinPathBox.Text.Trim()
-            : null;
-
-        if (string.IsNullOrEmpty(inputPath))
-        {
-            ShowError("Please select an input map pack file (.a2l, .kp, or .xdf).");
-            return;
-        }
-
-        if (string.IsNullOrEmpty(outputPath))
-        {
-            ApplySuggestedOutputPath();
-            outputPath = OutputPathBox.Text.Trim();
-            if (string.IsNullOrEmpty(outputPath))
-            {
-                ShowError("Please specify an output file path.");
-                return;
-            }
-        }
-
-        A2lOptions a2lOptions = new();
-        if (A2lOptionsPanel.Visibility == Visibility.Visible)
-        {
-            bool strict = StrictEpkCheck.IsChecked == true;
-            uint? manualBase = null;
-            if (!strict && !string.IsNullOrWhiteSpace(RomBaseOverrideBox.Text))
-            {
-                if (!TryParseHexUInt(RomBaseOverrideBox.Text.Trim(), out uint parsedBase))
-                {
-                    ShowError("ROM base override must be a valid hex address (for example: 0x80000000).");
-                    return;
-                }
-
-                manualBase = parsedBase;
-            }
-
-            a2lOptions = new A2lOptions(
-                BinMatch: strict ? A2lBinMatch.Strict : A2lBinMatch.Relaxed,
-                ManualRomBaseOverride: manualBase);
-        }
-
-        OutputFormat targetFormat = TargetKpRadio.IsChecked == true ? OutputFormat.Kp292 : OutputFormat.Xdf;
-        KpNaming kpNaming = SelectedKpNaming();
-        string? reportPath = WriteReportCheck.IsChecked == true ? outputPath + ".report.json" : null;
-
-        var request = new FileConversionRequest
-        {
-            InputPath = inputPath,
-            BinPath = binPath,
-            OutputPath = outputPath,
-            OutputFormat = targetFormat,
-            // Let ConvertFile detect format from the bytes on disk rather than a cached UI guess.
-            InputFormatOverride = null,
-            KpNaming = kpNaming,
-            A2lOptions = a2lOptions,
-            ReportPath = reportPath,
-        };
-
-        SetBusy(true, "Converting map pack...");
-        var sw = Stopwatch.StartNew();
-
-        FileConversionResult result;
-        try
-        {
-            result = await Task.Run(() => Converter.ConvertFile(request));
-        }
-        catch (Exception ex)
-        {
-            result = new FileConversionResult { Error = $"Unexpected conversion error: {ex.Message}" };
-        }
-        finally
-        {
-            sw.Stop();
-            SetBusy(false);
-        }
-
-        RefreshDetectedFormatIfChanged(inputPath);
-        DisplayResult(result, sw.Elapsed);
-    }
-
-    private void DisplayResult(FileConversionResult result, TimeSpan elapsed)
-    {
-        PopulateSkippedAndNotes(result.Skipped, result.Notes);
-        bool hasDetails = result.Skipped.Count > 0 || result.Notes.Count > 0;
-
-        if (!result.IsSuccess || result.Summary is null)
-        {
-            _lastOutputPath = null;
-            ResultBanner.Visibility = Visibility.Collapsed;
-            ToggleDetailsButton.Visibility = Visibility.Collapsed;
-
-            if (result.NeedsBin)
-            {
-                _forceShowBin = true;
-                BinPromptText.Text = result.Error is not null &&
-                                     result.Error.Contains("REGION", StringComparison.OrdinalIgnoreCase)
-                    ? "This XDF does not specify a BIN size (<REGION size>). Select the matching BIN file above, then click Convert again."
-                    : "A matching ECU BIN file is required. Select the BIN file above, then click Convert again.";
-                BinPromptText.Visibility = Visibility.Visible;
-                UpdateDynamicControls();
-            }
-
-            ShowError(result.Error ?? "Conversion failed.", showDetailsToggle: hasDetails);
-            if (hasDetails)
-                DetailsTabs.SelectedItem = result.Skipped.Count > 0 ? SkippedTab : NotesTab;
-
-            SetDetailsVisible(false);
-            StatusText.Text = "Conversion failed.";
-            return;
-        }
-
-        ClearError();
-        HideBinPrompt();
-        _lastOutputPath = result.OutputPath;
-
-        // If a KP file skipped maps because cumulative axes require the matching BIN, reveal the BIN picker.
-        if (_detectedInputFormat == MapFormat.Kp &&
-            string.IsNullOrWhiteSpace(BinPathBox.Text) &&
-            result.Skipped.Any(s => s.Reason.Contains("BIN file", StringComparison.OrdinalIgnoreCase)))
-        {
-            _forceShowBin = true;
-            BinPromptText.Text = "Some maps were skipped because their cumulative axes require the matching ECU BIN file. Select the BIN file above and click Convert again.";
-            BinPromptText.Visibility = Visibility.Visible;
-            UpdateDynamicControls();
-        }
-
-        ConversionSummary s = result.Summary;
-        string fileName = !string.IsNullOrEmpty(result.OutputPath)
-            ? Path.GetFileName(result.OutputPath)
-            : "output";
-        ResultTitleText.Text = $"Converted to {fileName} in {elapsed.TotalSeconds:0.00}s";
-
-        var parts = new List<string>
-        {
-            $"{s.MapsWritten:N0} maps written ({s.TotalItemsSeen:N0} seen)",
-            $"Axes: {s.EepromAxes:N0} BIN, {s.FreeEditableAxes:N0} fixed, {s.IndexAxes:N0} index",
-        };
-
-        if (s.SkippedCount > 0)
-            parts.Add($"{s.SkippedCount:N0} skipped");
-        if (result.Notes.Count > 0)
-            parts.Add($"{result.Notes.Count:N0} notes");
-        if (s.RawShownCount > 0)
-            parts.Add($"{s.RawShownCount:N0} raw-shown");
-        if (s.ReplacedChars > 0)
-            parts.Add($"{s.ReplacedChars:N0} CP-1252 replaced");
-        if (!string.IsNullOrEmpty(result.ReportPath))
-            parts.Add($"Report: {Path.GetFileName(result.ReportPath)}");
-
-        ResultMetaText.Text = string.Join("  •  ", parts);
-        ResultBanner.Visibility = Visibility.Visible;
-        ToggleDetailsButton.Visibility = hasDetails ? Visibility.Visible : Visibility.Collapsed;
-        if (hasDetails)
-            DetailsTabs.SelectedItem = result.Skipped.Count > 0 ? SkippedTab : NotesTab;
-
-        SetDetailsVisible(false);
-        StatusText.Text = $"Saved {fileName}.";
-    }
-
-    private void PopulateSkippedAndNotes(IReadOnlyList<SkippedItem> skipped, IReadOnlyList<string> notes)
-    {
-        var rows = new List<SkippedRow>(skipped.Count);
-        for (int i = 0; i < skipped.Count; i++)
-        {
-            SkippedItem item = skipped[i];
-            rows.Add(new SkippedRow(i + 1, item.Name, item.Reason));
-        }
-
-        _allSkipped = rows;
-        SkippedTab.Header = $"Skipped Maps ({rows.Count:N0})";
-        FilterBox.Text = string.Empty;
-        ApplySkippedFilter();
-
-        NotesTab.Header = $"Notes ({notes.Count:N0})";
-        NotesBox.Text = notes.Count == 0
-            ? "No notes."
-            : string.Join(Environment.NewLine, notes.Select((n, idx) => $"{idx + 1}. {n}"));
-    }
-
-    private void ApplySkippedFilter()
-    {
-        string query = FilterBox.Text.Trim();
-        if (string.IsNullOrEmpty(query))
-        {
-            SkippedGrid.ItemsSource = _allSkipped;
-            return;
-        }
-
-        SkippedGrid.ItemsSource = _allSkipped
-            .Where(r =>
-                r.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                r.Reason.Contains(query, StringComparison.OrdinalIgnoreCase))
-            .ToList();
-    }
-
-    private void SetDetailsVisible(bool visible)
-    {
-        string buttonLabel = visible ? "Hide details" : "Details";
-        ToggleDetailsButton.Content = buttonLabel;
-        ErrorDetailsButton.Content = buttonLabel;
-
-        if (!visible)
-        {
-            DetailsCard.Visibility = Visibility.Collapsed;
-            if (WindowState == WindowState.Normal)
-            {
-                Rect workArea = SystemParameters.WorkArea;
-                double maxWorkHeight = Math.Max(480, workArea.Height - 40);
-                MinHeight = 0;
-                MaxHeight = maxWorkHeight;
-                SizeToContent = SizeToContent.Height;
-                ClampWindowToWorkArea();
-            }
-            return;
-        }
-
-        DetailsCard.Visibility = Visibility.Visible;
-        EnsureDetailsRoom();
-    }
-
-    private void EnsureDetailsRoom()
-    {
-        if (WindowState != WindowState.Normal)
-            return;
-
-        UpdateLayout();
-
-        Rect workArea = SystemParameters.WorkArea;
-        double maxWorkHeight = Math.Max(480, workArea.Height - 40);
-        double chromeHeight = MeasureChromeHeight();
-        double desired = Math.Max(chromeHeight + 250, 660);
-
-        MaxHeight = double.PositiveInfinity;
-        MinHeight = Math.Min(520, maxWorkHeight);
-        SizeToContent = SizeToContent.Manual;
-        Height = Math.Min(Math.Max(ActualHeight, desired), maxWorkHeight);
-        ClampWindowToWorkArea();
-    }
-
-    private double MeasureChromeHeight()
-    {
-        double nonClientHeight = Math.Max(36, ActualHeight - RootGrid.ActualHeight);
-        double sum = RootGrid.Margin.Top + RootGrid.Margin.Bottom + nonClientHeight;
-        for (int row = 0; row <= 5; row++)
-            sum += RootGrid.RowDefinitions[row].ActualHeight;
-        return sum;
-    }
-
-    private void ClampWindowToWorkArea()
-    {
-        if (WindowState != WindowState.Normal || !IsLoaded)
-            return;
-
-        UpdateLayout();
-        Rect workArea = SystemParameters.WorkArea;
-        double effectiveHeight = double.IsNaN(Height) ? ActualHeight : Height;
-        if (Top + effectiveHeight > workArea.Bottom)
-            Top = Math.Max(workArea.Top, workArea.Bottom - effectiveHeight);
-        if (Top < workArea.Top)
-            Top = workArea.Top;
-    }
-
-    private void HideResults()
-    {
-        ResultBanner.Visibility = Visibility.Collapsed;
-        ToggleDetailsButton.Visibility = Visibility.Collapsed;
-        ErrorDetailsButton.Visibility = Visibility.Collapsed;
-        SetDetailsVisible(false);
-    }
-
     private void UpdateTargetSelectionForInput()
     {
-        _suppressUiEvents = true;
-        try
+        WithSuppressedUiEvents(() =>
         {
             switch (_detectedInputFormat)
             {
@@ -708,11 +347,7 @@ public partial class MainWindow : Window
                     TargetKpRadio.IsEnabled = true;
                     break;
             }
-        }
-        finally
-        {
-            _suppressUiEvents = false;
-        }
+        });
     }
 
     private void UpdateDefaultKpNaming()
@@ -724,15 +359,7 @@ public partial class MainWindow : Window
             ? KpNaming.DescriptionAsName
             : KpNaming.AsIs;
 
-        _suppressUiEvents = true;
-        try
-        {
-            SelectKpNaming(defaultNaming);
-        }
-        finally
-        {
-            _suppressUiEvents = false;
-        }
+        WithSuppressedUiEvents(() => SelectKpNaming(defaultNaming));
     }
 
     private void UpdateDynamicControls()
@@ -749,14 +376,7 @@ public partial class MainWindow : Window
             InputFilePathText.Text = _inputPath;
             InputFilePathText.ToolTip = _inputPath;
 
-            (string shortTag, string badgeLabel) = _detectedInputFormat switch
-            {
-                MapFormat.A2l => ("A2L", "ASAM A2L"),
-                MapFormat.Kp => ("KP", "WinOLS KP → TunerPro XDF"),
-                MapFormat.Xdf => ("XDF", "TunerPro XDF → WinOLS KP"),
-                _ => ("?", "Unknown format"),
-            };
-
+            var (shortTag, badgeLabel) = ConversionUiRules.FormatBadge(_detectedInputFormat);
             FileTypeShortText.Text = shortTag;
             FormatBadgeText.Text = badgeLabel;
         }
@@ -770,6 +390,8 @@ public partial class MainWindow : Window
         // BIN row: shown for A2L, when a BIN was explicitly attached, or when conversion requires one.
         bool showBin = hasInput && (_detectedInputFormat == MapFormat.A2l || _forceShowBin);
         BinSection.Visibility = showBin ? Visibility.Visible : Visibility.Collapsed;
+        if (!showBin && !string.IsNullOrEmpty(BinPathBox.Text))
+            WithSuppressedUiEvents(() => BinPathBox.Text = string.Empty);
         UpdateBinSizeBadge();
 
         // Advanced options: only relevant controls visible.
@@ -781,24 +403,8 @@ public partial class MainWindow : Window
         UpdateFilterPlaceholder();
     }
 
-    private void UpdateReadyStatusText()
-    {
-        if (string.IsNullOrWhiteSpace(_inputPath))
-        {
-            StatusText.Text = "Ready";
-            return;
-        }
-
-        string target = TargetKpRadio.IsChecked == true ? "WinOLS KP (format 292)" : "TunerPro XDF";
-        string source = _detectedInputFormat switch
-        {
-            MapFormat.A2l => "A2L",
-            MapFormat.Kp => "WinOLS KP",
-            MapFormat.Xdf => "TunerPro XDF",
-            _ => "file",
-        };
-        StatusText.Text = $"Ready to convert {source} → {target}";
-    }
+    private void UpdateReadyStatusText() =>
+        StatusText.Text = ConversionUiRules.FormatReadyStatus(_inputPath, _detectedInputFormat, SelectedOutputFormat());
 
     private void UpdateOutputPlaceholder()
     {
@@ -826,7 +432,7 @@ public partial class MainWindow : Window
             try
             {
                 long len = new FileInfo(binPath).Length;
-                BinSizeBadgeText.Text = FormatByteSize(len);
+                BinSizeBadgeText.Text = ConversionUiRules.FormatByteSize(len);
                 BinSizeBadge.Visibility = Visibility.Visible;
                 return;
             }
@@ -841,7 +447,7 @@ public partial class MainWindow : Window
 
     private void SetDropHighlight(bool active)
     {
-        if (DropZonePanel.Visibility != Visibility.Visible)
+        if (active && DropZonePanel.Visibility != Visibility.Visible)
             return;
 
         string key = active ? "AccentFillColorDefaultBrush" : "ControlStrongStrokeColorDefaultBrush";
@@ -857,12 +463,12 @@ public partial class MainWindow : Window
             UpdateOutputExtensionIfMatching();
     }
 
-    private void RefreshDetectedFormatIfChanged(string inputPath)
+    internal void RefreshDetectedFormatIfChanged(string inputPath)
     {
         if (!string.Equals(_inputPath.Trim(), inputPath, StringComparison.Ordinal))
             return;
 
-        MapFormat? refreshed = string.IsNullOrEmpty(inputPath) ? null : DetectFileFormat(inputPath);
+        MapFormat? refreshed = string.IsNullOrEmpty(inputPath) ? null : ConversionUiRules.DetectFileFormat(inputPath);
         if (refreshed == _detectedInputFormat)
             return;
 
@@ -875,124 +481,23 @@ public partial class MainWindow : Window
 
     private void ApplySuggestedOutputPath()
     {
-        string inputPath = _inputPath.Trim();
-        if (string.IsNullOrEmpty(inputPath))
-            return;
-
-        try
-        {
-            string? dir = Path.GetDirectoryName(inputPath);
-            string stem = Path.GetFileNameWithoutExtension(inputPath);
-            if (string.IsNullOrEmpty(stem))
-                return;
-
-            string ext = TargetKpRadio.IsChecked == true ? ".kp" : ".xdf";
-            string candidate = string.IsNullOrEmpty(dir) ? stem + ext : Path.Combine(dir, stem + ext);
-
-            // Never suggest a path identical to the input file.
-            if (string.Equals(Path.GetFullPath(candidate), Path.GetFullPath(inputPath), StringComparison.OrdinalIgnoreCase))
-            {
-                candidate = string.IsNullOrEmpty(dir)
-                    ? stem + "_converted" + ext
-                    : Path.Combine(dir, stem + "_converted" + ext);
-            }
-
-            _suppressUiEvents = true;
-            try
-            {
-                OutputPathBox.Text = candidate;
-            }
-            finally
-            {
-                _suppressUiEvents = false;
-            }
-
-            UpdateOutputPlaceholder();
-        }
-        catch
-        {
-            // Ignore malformed partially-typed paths.
-        }
+        string? candidate = ConversionUiRules.TrySuggestOutputPath(_inputPath, SelectedOutputFormat());
+        WithSuppressedUiEvents(() => OutputPathBox.Text = candidate ?? string.Empty);
+        UpdateOutputPlaceholder();
     }
 
     private void UpdateOutputExtensionIfMatching()
     {
-        string current = OutputPathBox.Text.Trim();
-        if (string.IsNullOrEmpty(current))
+        string? updated = ConversionUiRules.TrySwapOutputExtension(OutputPathBox.Text, SelectedOutputFormat(), _inputPath);
+        if (updated is null)
             return;
 
-        string targetExt = TargetKpRadio.IsChecked == true ? ".kp" : ".xdf";
-        string currentExt = Path.GetExtension(current);
-        if (currentExt.Equals(".kp", StringComparison.OrdinalIgnoreCase) ||
-            currentExt.Equals(".xdf", StringComparison.OrdinalIgnoreCase))
-        {
-            _suppressUiEvents = true;
-            try
-            {
-                OutputPathBox.Text = Path.ChangeExtension(current, targetExt);
-            }
-            finally
-            {
-                _suppressUiEvents = false;
-            }
-
-            UpdateOutputPlaceholder();
-        }
+        WithSuppressedUiEvents(() => OutputPathBox.Text = updated);
+        UpdateOutputPlaceholder();
     }
 
-    private void SetBusy(bool busy, string? statusMessage = null)
-    {
-        _isRunning = busy;
-        ConvertButton.IsEnabled = !busy && !string.IsNullOrWhiteSpace(_inputPath);
-        BrowseDropButton.IsEnabled = !busy;
-        BrowseInputButton.IsEnabled = !busy;
-        ClearInputButton.IsEnabled = !busy;
-        BinPathBox.IsEnabled = !busy;
-        OutputPathBox.IsEnabled = !busy;
-        BrowseBinButton.IsEnabled = !busy;
-        BrowseOutputButton.IsEnabled = !busy;
-        KpNamingCombo.IsEnabled = !busy;
-        StrictEpkCheck.IsEnabled = !busy;
-        RomBaseOverrideBox.IsEnabled = !busy && StrictEpkCheck.IsChecked != true;
-        WriteReportCheck.IsEnabled = !busy;
-        ToggleDetailsButton.IsEnabled = !busy;
-        ErrorDetailsButton.IsEnabled = !busy;
-        OpenOutputFolderButton.IsEnabled = !busy;
-        ProgressBar.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
-
-        if (!busy)
-        {
-            UpdateTargetSelectionForInput();
-        }
-        else
-        {
-            TargetXdfRadio.IsEnabled = false;
-            TargetKpRadio.IsEnabled = false;
-        }
-
-        if (statusMessage is not null)
-            StatusText.Text = statusMessage;
-    }
-
-    private void ShowError(string message, bool showDetailsToggle = false)
-    {
-        ErrorBannerText.Text = message;
-        ErrorDetailsButton.Visibility = showDetailsToggle ? Visibility.Visible : Visibility.Collapsed;
-        ErrorBanner.Visibility = Visibility.Visible;
-    }
-
-    private void ClearError()
-    {
-        ErrorBannerText.Text = string.Empty;
-        ErrorDetailsButton.Visibility = Visibility.Collapsed;
-        ErrorBanner.Visibility = Visibility.Collapsed;
-    }
-
-    private void HideBinPrompt()
-    {
-        BinPromptText.Text = string.Empty;
-        BinPromptText.Visibility = Visibility.Collapsed;
-    }
+    private OutputFormat SelectedOutputFormat() =>
+        TargetKpRadio.IsChecked == true ? OutputFormat.Kp292 : OutputFormat.Xdf;
 
     private KpNaming SelectedKpNaming()
     {
@@ -1021,44 +526,17 @@ public partial class MainWindow : Window
             KpNamingCombo.SelectedIndex = 0;
     }
 
-    private static MapFormat? DetectFileFormat(string path)
+    private void WithSuppressedUiEvents(Action action)
     {
+        bool previous = _suppressUiEvents;
+        _suppressUiEvents = true;
         try
         {
-            if (File.Exists(path))
-            {
-                byte[] buffer = new byte[4096];
-                int read;
-                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
-                    read = fs.Read(buffer, 0, buffer.Length);
-
-                return Converter.DetectFormat(path, buffer.AsSpan(0, read));
-            }
+            action();
         }
-        catch
+        finally
         {
-            // Fall back to extension-only detection if the file cannot be opened yet.
+            _suppressUiEvents = previous;
         }
-
-        return Converter.DetectFormat(path, ReadOnlySpan<byte>.Empty);
     }
-
-    private static bool TryParseHexUInt(string text, out uint value)
-    {
-        if (text.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
-            text = text[2..];
-
-        return uint.TryParse(text, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out value);
-    }
-
-    private static string FormatByteSize(long bytes)
-    {
-        if (bytes >= 1024 * 1024)
-            return $"{bytes / (1024.0 * 1024.0):0.##} MB";
-        if (bytes >= 1024)
-            return $"{bytes / 1024.0:0.#} KB";
-        return $"{bytes} B";
-    }
-
-    private sealed record SkippedRow(int Number, string Name, string Reason);
 }
