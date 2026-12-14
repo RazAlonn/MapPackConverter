@@ -1,0 +1,41 @@
+<Application xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="MapPackConverter.App.App"
+             RequestedThemeVariant="Default">
+  <Application.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.ThemeDictionaries>
+        <ResourceDictionary x:Key="Light">
+          <SolidColorBrush x:Key="StatusSuccessBrush" Color="#166534" />
+          <SolidColorBrush x:Key="StatusCautionBrush" Color="#9A5B00" />
+          <SolidColorBrush x:Key="StatusErrorBrush" Color="#B91C1C" />
+        </ResourceDictionary>
+        <ResourceDictionary x:Key="Dark">
+          <SolidColorBrush x:Key="StatusSuccessBrush" Color="#76D28C" />
+          <SolidColorBrush x:Key="StatusCautionBrush" Color="#F5BE5A" />
+          <SolidColorBrush x:Key="StatusErrorBrush" Color="#F28B82" />
+        </ResourceDictionary>
+      </ResourceDictionary.ThemeDictionaries>
+    </ResourceDictionary>
+  </Application.Resources>
+
+  <Application.Styles>
+    <SimpleTheme />
+    <StyleInclude Source="avares://Avalonia.Controls.DataGrid/Themes/Simple.xaml" />
+
+    <!-- SimpleTheme defaults TabItem headers to 20px; match body text size for a compact utility bar. -->
+    <Style Selector="TabItem">
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="MinHeight" Value="28" />
+      <Setter Property="Padding" Value="10,4" />
+    </Style>
+
+    <!-- Remove SimpleTheme's heavy accent tint on unselected DataGrid rows. -->
+    <Style Selector="DataGridRow:not(:selected):not(:pointerover)">
+      <Setter Property="Background" Value="Transparent" />
+    </Style>
+    <Style Selector="DataGridRow:not(:selected):not(:pointerover) /template/ Rectangle#BackgroundRectangle">
+      <Setter Property="Fill" Value="Transparent" />
+    </Style>
+  </Application.Styles>
+</Application>

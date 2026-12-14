@@ -1,0 +1,258 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:MapPackConverter.App"
+        x:Class="MapPackConverter.App.MainWindow"
+        Title="MapPackConverter"
+        Width="660"
+        MinWidth="580"
+        SizeToContent="Height"
+        WindowStartupLocation="CenterScreen"
+        DragDrop.AllowDrop="True">
+
+  <DockPanel Margin="12" LastChildFill="True">
+    <!-- Compact form area -->
+    <StackPanel x:Name="ChromePanel" DockPanel.Dock="Top" Spacing="0">
+      <Grid ColumnDefinitions="Auto,*,Auto"
+            RowDefinitions="Auto,Auto,Auto,Auto,Auto"
+            ColumnSpacing="8">
+
+        <!-- Row 0: Input file -->
+        <TextBlock Grid.Row="0" Grid.Column="0"
+                   Text="Input:"
+                   Margin="0,0,0,6"
+                   VerticalAlignment="Center" />
+        <TextBox x:Name="InputPathBox"
+                 Grid.Row="0" Grid.Column="1"
+                 Margin="0,0,0,6"
+                 Watermark="Drop .a2l, .kp, or .xdf file here, or browse..." />
+        <Button x:Name="BrowseInputButton"
+                Grid.Row="0" Grid.Column="2"
+                Content="Browse..."
+                Margin="0,0,0,6"
+                MinWidth="84"
+                HorizontalContentAlignment="Center" />
+
+        <!-- Row 1: ECU BIN (shown when A2L or required/provided) -->
+        <TextBlock x:Name="BinCaption"
+                   Grid.Row="1" Grid.Column="0"
+                   Text="ECU BIN:"
+                   Margin="0,0,0,6"
+                   VerticalAlignment="Center"
+                   IsVisible="False" />
+        <DockPanel x:Name="BinInputWrap"
+                   Grid.Row="1" Grid.Column="1"
+                   Margin="0,0,0,6"
+                   LastChildFill="True"
+                   IsVisible="False">
+          <TextBlock x:Name="BinSizeLabel"
+                     DockPanel.Dock="Right"
+                     Margin="6,0,0,0"
+                     VerticalAlignment="Center"
+                     Opacity="0.7"
+                     IsVisible="False" />
+          <TextBox x:Name="BinPathBox"
+                   Watermark="Optional matching ECU .bin file" />
+        </DockPanel>
+        <Button x:Name="BrowseBinButton"
+                Grid.Row="1" Grid.Column="2"
+                Content="Browse..."
+                Margin="0,0,0,6"
+                MinWidth="84"
+                HorizontalContentAlignment="Center"
+                IsVisible="False" />
+
+        <!-- Row 2: BIN prompt -->
+        <TextBlock x:Name="BinPromptLabel"
+                   Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2"
+                   Margin="0,0,0,6"
+                   TextWrapping="Wrap"
+                   Foreground="{DynamicResource StatusCautionBrush}"
+                   IsVisible="False" />
+
+        <!-- Row 3: Output file -->
+        <TextBlock Grid.Row="3" Grid.Column="0"
+                   Text="Output:"
+                   Margin="0,0,0,6"
+                   VerticalAlignment="Center" />
+        <TextBox x:Name="OutputPathBox"
+                 Grid.Row="3" Grid.Column="1"
+                 Margin="0,0,0,6"
+                 Watermark="Auto-filled next to input file" />
+        <Button x:Name="BrowseOutputButton"
+                Grid.Row="3" Grid.Column="2"
+                Content="Save As..."
+                Margin="0,0,0,6"
+                MinWidth="84"
+                HorizontalContentAlignment="Center" />
+
+        <!-- Row 4: Target format -->
+        <TextBlock Grid.Row="4" Grid.Column="0"
+                   Text="Format:"
+                   VerticalAlignment="Center" />
+        <StackPanel Grid.Row="4" Grid.Column="1" Grid.ColumnSpan="2"
+                    Orientation="Horizontal"
+                    Spacing="16"
+                    VerticalAlignment="Center">
+          <RadioButton x:Name="TargetXdfRadio"
+                       GroupName="TargetFormat"
+                       Content="TunerPro (.xdf)"
+                       IsChecked="True" />
+          <RadioButton x:Name="TargetKpRadio"
+                       GroupName="TargetFormat"
+                       Content="WinOLS (.kp)" />
+        </StackPanel>
+      </Grid>
+
+      <Expander x:Name="OptionsExpander"
+                Header="Options"
+                IsExpanded="False"
+                HorizontalAlignment="Stretch"
+                Margin="0,8,0,0"
+                Padding="8,6">
+        <Grid ColumnDefinitions="Auto,*"
+              RowDefinitions="Auto,Auto,Auto"
+              ColumnSpacing="8">
+
+          <!-- Row 0: KP naming -->
+          <TextBlock x:Name="KpNamingCaption"
+                     Grid.Row="0" Grid.Column="0"
+                     Text="KP naming:"
+                     Margin="0,0,0,6"
+                     VerticalAlignment="Center"
+                     IsVisible="False" />
+          <ComboBox x:Name="KpNamingCombo"
+                    Grid.Row="0" Grid.Column="1"
+                    Margin="0,0,0,6"
+                    HorizontalAlignment="Stretch"
+                    SelectedIndex="0"
+                    IsVisible="False">
+            <ComboBoxItem Content="Keep names as-is" Tag="AsIs" />
+            <ComboBoxItem Content="Description as Name + Symbol as ID" Tag="DescriptionAsName" />
+            <ComboBoxItem Content="Swap Name / ID" Tag="SwapIfIdPresent" />
+          </ComboBox>
+
+          <!-- Row 1: A2L options -->
+          <TextBlock x:Name="A2lCaption"
+                     Grid.Row="1" Grid.Column="0"
+                     Text="A2L:"
+                     Margin="0,0,0,6"
+                     VerticalAlignment="Center"
+                     IsVisible="False" />
+          <WrapPanel x:Name="A2lOptionsWrap"
+                     Grid.Row="1" Grid.Column="1"
+                     Margin="0,0,0,6"
+                     Orientation="Horizontal"
+                     VerticalAlignment="Center"
+                     IsVisible="False">
+            <CheckBox x:Name="StrictEpkCheck"
+                      Content="Strict EPK &amp; flash-span check"
+                      Margin="0,0,14,0"
+                      VerticalAlignment="Center" />
+            <StackPanel Orientation="Horizontal"
+                        Spacing="6"
+                        VerticalAlignment="Center">
+              <TextBlock x:Name="RomBaseCaption"
+                         Text="ROM base (hex):"
+                         VerticalAlignment="Center" />
+              <TextBox x:Name="RomBaseOverrideBox"
+                       Width="115"
+                       Watermark="0x80000000"
+                       ToolTip.Tip="Optional hex base address override (e.g. 0x80000000) when strict mode is off" />
+            </StackPanel>
+          </WrapPanel>
+
+          <!-- Row 2: Report option -->
+          <CheckBox x:Name="WriteReportCheck"
+                    Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="2"
+                    Content="Write JSON conversion report alongside output" />
+        </Grid>
+      </Expander>
+
+      <Separator Margin="0,10,0,8" />
+
+      <!-- Action row -->
+      <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto" ColumnSpacing="8">
+        <TextBlock x:Name="StatusLabel"
+                   Grid.Column="0"
+                   Text="Ready"
+                   VerticalAlignment="Center"
+                   TextTrimming="CharacterEllipsis" />
+        <ProgressBar x:Name="ProgressBar"
+                     Grid.Column="1"
+                     Width="90"
+                     Height="14"
+                     IsIndeterminate="True"
+                     VerticalAlignment="Center"
+                     IsVisible="False" />
+        <Button x:Name="DetailsButton"
+                Grid.Column="2"
+                Content="Details"
+                MinWidth="84"
+                HorizontalContentAlignment="Center"
+                IsVisible="False" />
+        <Button x:Name="OpenFolderButton"
+                Grid.Column="3"
+                Content="Open Folder"
+                MinWidth="92"
+                HorizontalContentAlignment="Center"
+                IsVisible="False" />
+        <Button x:Name="ConvertButton"
+                Grid.Column="4"
+                Content="Convert"
+                MinWidth="88"
+                HorizontalContentAlignment="Center"
+                IsEnabled="False" />
+      </Grid>
+
+      <!-- Result / error detail line -->
+      <TextBlock x:Name="FeedbackDetailLabel"
+                 Margin="0,6,0,0"
+                 TextWrapping="Wrap"
+                 IsVisible="False" />
+    </StackPanel>
+
+    <!-- Hidden until Details is toggled -->
+    <TabControl x:Name="DetailsTabs"
+                Margin="0,10,0,0"
+                IsVisible="False">
+      <TabItem x:Name="SkippedTab" Header="Skipped Maps (0)">
+        <DockPanel Margin="0,6,0,0" LastChildFill="True">
+          <TextBox x:Name="FilterBox"
+                   DockPanel.Dock="Top"
+                   Margin="0,0,0,6"
+                   Watermark="Filter skipped maps..." />
+          <DataGrid x:Name="SkippedGrid"
+                    x:DataType="local:SkippedRow"
+                    IsReadOnly="True"
+                    CanUserResizeColumns="True"
+                    CanUserReorderColumns="False"
+                    CanUserSortColumns="False"
+                    GridLinesVisibility="Horizontal"
+                    SelectionMode="Single">
+            <DataGrid.Columns>
+              <DataGridTextColumn Header="#"
+                                  Binding="{Binding Number}"
+                                  Width="54" />
+              <DataGridTextColumn Header="Map Name"
+                                  Binding="{Binding Name}"
+                                  Width="180" />
+              <DataGridTextColumn Header="Reason"
+                                  Binding="{Binding Reason}"
+                                  Width="*" />
+            </DataGrid.Columns>
+          </DataGrid>
+        </DockPanel>
+      </TabItem>
+
+      <TabItem x:Name="NotesTab" Header="Notes (0)">
+        <TextBox x:Name="NotesArea"
+                 Margin="0,6,0,0"
+                 IsReadOnly="True"
+                 AcceptsReturn="True"
+                 TextWrapping="Wrap"
+                 ScrollViewer.VerticalScrollBarVisibility="Auto"
+                 Text="No notes." />
+      </TabItem>
+    </TabControl>
+  </DockPanel>
+</Window>

@@ -1,14 +1,16 @@
 # MapPackConverter
 
-Windows desktop tool for converting ECU map packs between ASAM A2L, WinOLS KP, and TunerPro XDF.
-
-![MapPackConverter](docs/preview.png)
+Desktop tool for converting ECU map packs between ASAM A2L, WinOLS KP, and TunerPro XDF on Windows, macOS, and Linux.
 
 ## Download
 
-Download the standalone `MapPackConverter.exe` from [Releases](https://github.com/RazAlonn/MapPackConverter/releases) (Windows 10/11 x64, no .NET runtime needed).
+Download the latest binaries from [Releases](https://github.com/RazAlonn/MapPackConverter/releases) (no .NET runtime needed):
 
-> **SmartScreen note:** The release binary isn't code-signed, so Windows may show a SmartScreen warning on first launch (**More info -> Run anyway**). You can check the SHA-256 hash on the release page or build from source below.
+- **Windows (x64):** `MapPackConverter.exe`
+- **macOS (Apple Silicon):** `MapPackConverter-osx-arm64.zip`
+- **Linux (x64):** `MapPackConverter-linux-x64.tar.gz`
+
+> **Unsigned binary note:** Release builds aren't code-signed. On Windows, click **More info -> Run anyway** if SmartScreen prompts; on macOS, right-click `MapPackConverter.app` -> **Open** (or run `xattr -dr com.apple.quarantine MapPackConverter.app`). You can also build from source below.
 
 ## Supported conversions
 
@@ -19,7 +21,7 @@ Download the standalone `MapPackConverter.exe` from [Releases](https://github.co
 
 ## Notes
 
-- Drag and drop map packs (and optional `.bin` files) directly onto the window
+- Drag and drop map packs (and matching `.bin` files) directly onto the window
 - Handles little-endian and big-endian layouts, multi-segment flash, integers, and IEEE-754 floats
 - Verifies every written `.kp` file by reading it back before saving
 - Shows skipped maps and conversion notes in the UI, with optional JSON report export
@@ -27,19 +29,20 @@ Download the standalone `MapPackConverter.exe` from [Releases](https://github.co
 
 ## Building from source
 
-Requires Windows 10/11 and the [.NET 10 SDK](https://dotnet.microsoft.com/download).
+Requires the [.NET 10 SDK](https://dotnet.microsoft.com/download).
 
-```powershell
-dotnet build -c Release
-dotnet test -c Release
+```bash
+dotnet build MapPackConverter.slnx -c Release
+dotnet test MapPackConverter.slnx -c Release
 dotnet run --project src/MapPackConverter.App -c Release
 ```
 
 ## Layout
 
 - `src/MapPackCore/` - parsers, writers, and conversion logic
-- `src/MapPackConverter.App/` - WPF desktop UI
-- `tests/MapPackCore.Tests/` - unit and round-trip tests
+- `src/MapPackConverter.App/` - cross-platform Avalonia desktop UI
+- `tests/MapPackCore.Tests/` - core unit and round-trip tests
+- `tests/MapPackConverter.App.Tests/` - UI rules and state tests
 
 ## License
 

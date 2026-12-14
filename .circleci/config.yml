@@ -1,0 +1,212 @@
+version: 2.1
+
+jobs:
+  build-linux:
+    docker:
+      - image: mcr.microsoft.com/dotnet/sdk:10.0
+    resource_class: medium
+    environment:
+      DOTNET_NOLOGO: "true"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+    steps:
+      - checkout
+      - run:
+          name: Build and test (Linux)
+          command: |
+            dotnet build MapPackConverter.slnx -c Release
+            dotnet test MapPackConverter.slnx -c Release --no-build
+      - run:
+          name: Publish linux-x64 tarball
+          command: |
+            dotnet publish src/MapPackConverter.App/MapPackConverter.App.csproj \
+              -f net10.0 \
+              -r linux-x64 \
+              -c Release \
+              --self-contained true \
+              -o dist/MapPackConverter-linux-x64
+            mkdir -p artifacts
+            tar -czf artifacts/MapPackConverter-linux-x64.tar.gz -C dist MapPackConverter-linux-x64
+      - store_artifacts:
+          path: artifacts/MapPackConverter-linux-x64.tar.gz
+          destination: MapPackConverter-linux-x64.tar.gz
+      - persist_to_workspace:
+          root: artifacts
+          paths:
+            - MapPackConverter-linux-x64.tar.gz
+
+  build-macos:
+    macos:
+      xcode: "27.2.0"
+    resource_class: m4pro.medium
+    environment:
+      DOTNET_NOLOGO: "true"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+    steps:
+      - checkout
+      - run:
+          name: Install .NET 10 SDK
+          command: |
+            curl -sSL https://dot.net/v1/dotnet-install.sh -o /tmp/dotnet-install.sh
+            bash /tmp/dotnet-install.sh --channel 10.0 --install-dir "$HOME/.dotnet"
+            echo 'export DOTNET_ROOT="$HOME/.dotnet"' >> "$BASH_ENV"
+            echo 'export PATH="$HOME/.dotnet:$PATH"' >> "$BASH_ENV"
+            export DOTNET_ROOT="$HOME/.dotnet"
+            export PATH="$HOME/.dotnet:$PATH"
+            dotnet --info
+      - run:
+          name: Build and test (macOS)
+          command: |
+            dotnet build MapPackConverter.slnx -c Release
+            dotnet test MapPackConverter.slnx -c Release --no-build
+      - run:
+          name: Publish osx-arm64 app bundle
+          command: |
+            APP_VERSION=$(sed -n 's/.*<Version>\(.*\)<\/Version>.*/\1/p' Directory.Build.props | head -n 1)
+            APP_VERSION="${APP_VERSION:-1.0.0}"
+
+            APP_BUNDLE="dist/osx-arm64/MapPackConverter.app"
+            mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources" artifacts
+
+            dotnet publish src/MapPackConverter.App/MapPackConverter.App.csproj \
+              -f net10.0 \
+              -r osx-arm64 \
+              -c Release \
+              --self-contained true \
+              -p:PublishSingleFile=true \
+              -p:DebugType=none \
+              -p:DebugSymbols=false \
+              -o "$APP_BUNDLE/Contents/MacOS"
+
+            printf '%s\n' \
+              '<?xml version="1.0" encoding="UTF-8"?>' \
+              '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
+              '<plist version="1.0">' \
+              '<dict>' \
+              '  <key>CFBundleName</key>' \
+              '  <string>MapPackConverter</string>' \
+              '  <key>CFBundleDisplayName</key>' \
+              '  <string>MapPackConverter</string>' \
+              '  <key>CFBundleIdentifier</key>' \
+              '  <string>com.mappackconverter.app</string>' \
+              '  <key>CFBundleVersion</key>' \
+              "  <string>${APP_VERSION}</string>" \
+              '  <key>CFBundleShortVersionString</key>' \
+              "  <string>${APP_VERSION}</string>" \
+              '  <key>CFBundleExecutable</key>' \
+              '  <string>MapPackConverter</string>' \
+              '  <key>CFBundlePackageType</key>' \
+              '  <string>APPL</string>' \
+              '  <key>NSHighResolutionCapable</key>' \
+              '  <true/>' \
+              '  <key>LSMinimumSystemVersion</key>' \
+              '  <string>12.0</string>' \
+              '</dict>' \
+              '</plist>' > "$APP_BUNDLE/Contents/Info.plist"
+
+            chmod +x "$APP_BUNDLE/Contents/MacOS/MapPackConverter"
+            ls -la "$APP_BUNDLE/Contents/MacOS"
+            xattr -cr "$APP_BUNDLE"
+            find "$APP_BUNDLE" -exec touch -c {} +
+            find "$APP_BUNDLE/Contents/MacOS" -type f ! -name "MapPackConverter" -print0 | while IFS= read -r -d '' bin; do
+              codesign --force --sign - --timestamp=none "$bin"
+            done
+            codesign --force --sign - --timestamp=none "$APP_BUNDLE"
+            codesign --verify --deep --strict "$APP_BUNDLE"
+            ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" artifacts/MapPackConverter-osx-arm64.zip
+      - store_artifacts:
+          path: artifacts/MapPackConverter-osx-arm64.zip
+          destination: MapPackConverter-osx-arm64.zip
+      - persist_to_workspace:
+          root: artifacts
+          paths:
+            - MapPackConverter-osx-arm64.zip
+
+  publish-github-release:
+    docker:
+      - image: alpine:3.21
+    resource_class: small
+    steps:
+      - attach_workspace:
+          at: /tmp/workspace
+      - run:
+          name: Upload Linux and macOS artifacts to GitHub Release
+          command: |
+            set -eu
+            if [ -z "${GITHUB_TOKEN:-}" ]; then
+              echo "GITHUB_TOKEN is not set in CircleCI Project Settings -> Environment Variables."
+              exit 1
+            fi
+
+            apk add --no-cache github-cli coreutils >/dev/null
+            REPO="${CIRCLE_PROJECT_USERNAME}/${CIRCLE_PROJECT_REPONAME}"
+            TAG="${CIRCLE_TAG}"
+            LINUX_ASSET="/tmp/workspace/MapPackConverter-linux-x64.tar.gz"
+            MACOS_ASSET="/tmp/workspace/MapPackConverter-osx-arm64.zip"
+
+            LINUX_SHA=$(sha256sum "$LINUX_ASSET" | awk '{print $1}')
+            MACOS_SHA=$(sha256sum "$MACOS_ASSET" | awk '{print $1}')
+            echo "Linux SHA-256: $LINUX_SHA"
+            echo "macOS SHA-256: $MACOS_SHA"
+
+            if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+              gh release upload "$TAG" "$LINUX_ASSET" "$MACOS_ASSET" --repo "$REPO" --clobber
+            else
+              NOTES=$(printf '%s\n' \
+                "Cross-platform builds for MapPackConverter ${TAG}." \
+                "" \
+                "- **Linux (x64):** \`MapPackConverter-linux-x64.tar.gz\`" \
+                "- **macOS (Apple Silicon):** \`MapPackConverter-osx-arm64.zip\` (unsigned; right-click -> Open or run \`xattr -dr com.apple.quarantine MapPackConverter.app\` on first launch)" \
+                "" \
+                "**SHA-256:**" \
+                "\`\`\`" \
+                "${LINUX_SHA}  MapPackConverter-linux-x64.tar.gz" \
+                "${MACOS_SHA}  MapPackConverter-osx-arm64.zip" \
+                "\`\`\`")
+              gh release create "$TAG" "$LINUX_ASSET" "$MACOS_ASSET" \
+                --repo "$REPO" \
+                --title "MapPackConverter ${TAG}" \
+                --notes "$NOTES"
+            fi
+
+workflows:
+  ci:
+    jobs:
+      # Linux runs on every push and every tag (fast Docker executor).
+      - build-linux:
+          filters:
+            tags:
+              only: /^v.*/
+
+      # macOS runs automatically on main and version tags.
+      - build-macos:
+          name: build-macos-main
+          filters:
+            branches:
+              only: main
+            tags:
+              only: /^v.*/
+
+      # On non-main branches, macOS is gated behind a 1-click approval to save credits.
+      - approve-macos:
+          type: approval
+          filters:
+            branches:
+              ignore: main
+      - build-macos:
+          name: build-macos-branch
+          requires:
+            - approve-macos
+          filters:
+            branches:
+              ignore: main
+
+      # On version tags (v*), automatically upload Linux + macOS assets to GitHub Releases.
+      - publish-github-release:
+          requires:
+            - build-linux
+            - build-macos-main
+          filters:
+            branches:
+              ignore: /.*/
+            tags:
+              only: /^v.*/

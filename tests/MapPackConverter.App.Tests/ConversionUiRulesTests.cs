@@ -29,24 +29,34 @@ public sealed class ConversionUiRulesTests : IDisposable
     }
 
     [Fact]
-    public void TrySuggestOutputPath_ResolvesDriveRelativePathsAndCollision()
+    public void TrySuggestOutputPath_ResolvesRelativePathsAndCollision()
     {
-        string expectedDir = Path.GetDirectoryName(Path.GetFullPath("C:tune.a2l"))!;
-        Assert.Equal(
-            Path.Combine(expectedDir, "tune.xdf"),
-            ConversionUiRules.TrySuggestOutputPath("C:tune.a2l", OutputFormat.Xdf));
+        if (OperatingSystem.IsWindows())
+        {
+            string expectedDir = Path.GetDirectoryName(Path.GetFullPath("C:tune.a2l"))!;
+            Assert.Equal(
+                Path.Combine(expectedDir, "tune.xdf"),
+                ConversionUiRules.TrySuggestOutputPath("C:tune.a2l", OutputFormat.Xdf));
 
-        string expectedXdfDir = Path.GetDirectoryName(Path.GetFullPath("C:tune.xdf"))!;
-        Assert.Equal(
-            Path.Combine(expectedXdfDir, "tune_converted.xdf"),
-            ConversionUiRules.TrySuggestOutputPath("C:tune.xdf", OutputFormat.Xdf));
+            string expectedXdfDir = Path.GetDirectoryName(Path.GetFullPath("C:tune.xdf"))!;
+            Assert.Equal(
+                Path.Combine(expectedXdfDir, "tune_converted.xdf"),
+                ConversionUiRules.TrySuggestOutputPath("C:tune.xdf", OutputFormat.Xdf));
 
-        // Also check the current working drive so the directory is guaranteed not to be a drive root.
-        char currentDrive = Environment.CurrentDirectory[0];
-        string currentDriveRelative = $"{currentDrive}:tune.a2l";
+            // Also check the current working drive so the directory is guaranteed not to be a drive root.
+            char currentDrive = Environment.CurrentDirectory[0];
+            string currentDriveRelative = $"{currentDrive}:tune.a2l";
+            Assert.Equal(
+                Path.Combine(Environment.CurrentDirectory, "tune.xdf"),
+                ConversionUiRules.TrySuggestOutputPath(currentDriveRelative, OutputFormat.Xdf));
+        }
+
         Assert.Equal(
             Path.Combine(Environment.CurrentDirectory, "tune.xdf"),
-            ConversionUiRules.TrySuggestOutputPath(currentDriveRelative, OutputFormat.Xdf));
+            ConversionUiRules.TrySuggestOutputPath("tune.a2l", OutputFormat.Xdf));
+        Assert.Equal(
+            Path.Combine(Environment.CurrentDirectory, "tune_converted.xdf"),
+            ConversionUiRules.TrySuggestOutputPath("tune.xdf", OutputFormat.Xdf));
     }
 
     [Theory]
@@ -126,15 +136,15 @@ public sealed class ConversionUiRulesTests : IDisposable
     [Fact]
     public void TryResolveInitialDirectory_NormalizesRelativeDotPaths()
     {
-        string? dotDir = ConversionUiRules.TryResolveInitialDirectory(@".\tune.a2l");
+        string? dotDir = ConversionUiRules.TryResolveInitialDirectory(Path.Combine(".", "tune.a2l"));
         Assert.Equal(Path.GetFullPath("."), dotDir);
         Assert.True(Path.IsPathFullyQualified(dotDir!));
 
-        string? parentDir = ConversionUiRules.TryResolveInitialDirectory(@"..\tune.a2l");
+        string? parentDir = ConversionUiRules.TryResolveInitialDirectory(Path.Combine("..", "tune.a2l"));
         Assert.Equal(Path.GetFullPath(".."), parentDir);
         Assert.True(Path.IsPathFullyQualified(parentDir!));
 
-        // Relative .\sub path normalized against an existing subdirectory.
+        // Relative ./sub path normalized against an existing subdirectory.
         string subDir = Path.Combine(_tempDir, "sub");
         Directory.CreateDirectory(subDir);
         string? normalizedSub = ConversionUiRules.TryResolveInitialDirectory(Path.Combine(_tempDir, ".", "sub", "tune.a2l"));
@@ -147,10 +157,10 @@ public sealed class ConversionUiRulesTests : IDisposable
             Assert.Equal(Path.GetFullPath(Environment.CurrentDirectory), parentRoundTrip);
         }
 
-        Assert.Null(ConversionUiRules.TryResolveInitialDirectory(@".\nonexistent_sub_dir_xyz\tune.a2l"));
+        Assert.Null(ConversionUiRules.TryResolveInitialDirectory(Path.Combine(".", "nonexistent_sub_dir_xyz", "tune.a2l")));
         Assert.Null(ConversionUiRules.TryResolveInitialDirectory("tune.a2l"));
         Assert.Null(ConversionUiRules.TryResolveInitialDirectory("   "));
-        Assert.Null(ConversionUiRules.TryResolveInitialDirectory("\0\\tune.a2l"));
+        Assert.Null(ConversionUiRules.TryResolveInitialDirectory(Path.Combine("\0", "tune.a2l")));
     }
 
     [Theory]
